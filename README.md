@@ -25,7 +25,7 @@ Full architecture, SSOT rules, and the pre-commit dependency validator are docum
 
 1. **Clone or copy** this repository:
    ```bash
-   git clone https://github.com/yourusername/PowerAgents.git
+   git clone https://github.com/Fimasik/PowerAgents-public.git
    ```
 2. **Symlink `.claude/`** into your project (recommended over copying, so updates propagate):
    ```bash

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "PowerAgents: curated library of AI agent prompts (commands, agents, skills) for product, research, marketing and delivery work.",
   "author": { "name": "Dmitry Efimchyk" },
-  "repository": "https://github.com/yourusername/PowerAgents",
+  "repository": "https://github.com/Fimasik/PowerAgents-public",
   "license": "MIT",
   "commands": "./.claude/commands/",
   "agents": [
