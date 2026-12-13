@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "deny": [
+      "Artifact",
+      "Workflow",
+      "ScheduleWakeup",
+      "AskUserQuestion",
+      "ReportFindings",
+      "Agent",
+      "Skill",
+      "Bash(git add -A:*)",
+      "Bash(git add .:*)",
+      "Bash(git add -u:*)",
+      "Bash(git push --force:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git commit --no-verify:*)",
+      "Bash(git commit -n:*)"
+    ]
+  },
+  "env": {
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  }
+}

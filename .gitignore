@@ -1,0 +1,12 @@
+.env
+.env.local
+.env.*.local
+.env.production
+*.pem
+*.key
+__pycache__/
+*.py[cod]
+.DS_Store
+.claude/worktrees/
+evals/results/
+evals-baseline/evals/results/

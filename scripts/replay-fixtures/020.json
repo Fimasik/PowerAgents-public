@@ -1,0 +1,5 @@
+{
+ "prd_file": "product/prd/020_dev-workflow-skill-hub.md",
+ "ship": "6fefd024e7bcec1fccae84f86edc5f2abc876703",
+ "verify": "verify_020.sh"
+}

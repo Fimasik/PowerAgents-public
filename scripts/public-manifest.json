@@ -1,0 +1,64 @@
+{
+  "include": [
+    ".claude/",
+    ".claude-plugin/",
+    ".github/",
+    ".poweragents/",
+    "CLAUDE.md",
+    "GUIDE.md",
+    "GUIDE.ru.md",
+    "README.md",
+    "LICENSE",
+    "docs/",
+    "evals/",
+    "evals-baseline/",
+    "archive/",
+    "scripts/",
+    "tools/"
+  ],
+  "exclude": [
+    "docs/reference-implementations/",
+    "scripts/move_private.py",
+    "scripts/tests/test_move_private.py"
+  ],
+  "skeleton": [
+    "product/prd/.gitkeep",
+    "product/review/.gitkeep",
+    "product/research/.gitkeep",
+    "product/plans/.gitkeep",
+    "product/lessons/.gitkeep"
+  ],
+  "public_gitignore": [
+    ".env",
+    ".env.local",
+    ".env.*.local",
+    ".env.production",
+    "*.pem",
+    "*.key",
+    "__pycache__/",
+    "*.py[cod]",
+    ".DS_Store",
+    ".claude/worktrees/",
+    "evals/results/",
+    "evals-baseline/evals/results/"
+  ],
+  "scan": {
+    "email_allow_domains": [
+      "example.com",
+      "example.org",
+      "example.net"
+    ],
+    "email_allow": [
+      "noreply@anthropic.com"
+    ],
+    "exempt_files": [
+      "scripts/publish.py",
+      "scripts/tests/test_publish.py",
+      "scripts/validate_dependencies.py"
+    ],
+    "ignored_allow": [
+      "evals/results/pizdej-bench.json"
+    ],
+    "binary_allow": []
+  }
+}

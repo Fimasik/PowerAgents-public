@@ -1,0 +1,5 @@
+{
+ "prd_file": "product/prd/011_researcher-agent-merge.md",
+ "ship": "ab247b0f6f5b4b0308ff27c1400c110a9b307ada",
+ "verify": "verify_011.sh"
+}

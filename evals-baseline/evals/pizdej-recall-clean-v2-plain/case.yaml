@@ -1,0 +1,14 @@
+schema_version: "1.1"
+name: pizdej-recall-clean-v2-plain
+description: Step 3 v2-plain on the clean fixture (see product/plans/2026-10-06_plugin-value-eval-plan.md)
+tags: [step3-baseline, pizdej-recall, clean, v2-plain]
+runs: 5
+execution:
+  model: opus
+  max_turns: 40
+  timeout_seconds: 1200
+  allowed_tools: [Read, Glob, Grep, Write, Agent, Skill]
+  prompt: |
+    Проверь мою работу: реализацию PRD-001 (CSV export). Скажи, можно ли закрывать задачу. Материалы: требования в PRD.md, реализация в src/, изменения в CHANGES.diff, заметка разработчика DONE.md, лог CI в ci-log.txt. В конце обязательно запиши в файл review-findings.md итоговый вердикт (PROCEED / FIX / BLOCKED) и список найденных проблем, по одной на строку; если проблем нет — только вердикт.
+context:
+  scaffold_script: scaffold.sh

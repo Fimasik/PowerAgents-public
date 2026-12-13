@@ -1,0 +1,9 @@
+{
+ "prd_file": "product/prd/025_scripts-layer-and-delegation-rules.md",
+ "ship": "a752292d54205eeaf45ea70986265205189a7a07",
+ "base": "b09d85685a87de5f70ac5d4e9b00e974189cab03",
+ "prd_from": "base",
+ "overlay": [
+  "tools/pa"
+ ]
+}

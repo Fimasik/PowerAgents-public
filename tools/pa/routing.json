@@ -1,0 +1,16 @@
+{
+  "implement": {
+    "S": {"model": "sonnet", "effort": "low"},
+    "M": {"model": "sonnet", "effort": "medium"},
+    "L": {"model": "opus", "effort": "medium"},
+    "X": {"model": "opus", "effort": "high", "advisor": true}
+  },
+  "type_overrides": {
+    "research": {"model": "opus", "effort": "high"},
+    "fix": {"min_effort": "medium"},
+    "docs": {"model": "sonnet", "effort": "low", "below_class": "L"}
+  },
+  "verify": {"low": "checks", "medium": "evaluator", "high": "evaluator"},
+  "profile": {"S": "minimal", "M": "lean", "L": "lean", "X": "full"},
+  "ladder": ["sonnet/low", "sonnet/medium", "sonnet/high", "opus/medium", "opus/high"]
+}

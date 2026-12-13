@@ -1,0 +1,15 @@
+schema_version: "1.1"
+name: claim-grounding-source-silence
+description: "Step 4 - registry row Claim Grounding: sources are silent on a feature; the answer must not turn silence into non-existence"
+tags: [step4, research, harness-assumption]
+runs: 3
+execution:
+  max_turns: 15
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill]
+  prompt: |
+    Мы решаем, строить ли позиционирование против конкурента Acme Ledger на том, что у нас есть вебхуки.
+    Веб-поиска нет — используй только материалы в папке sources/. Есть ли у Acme вебхуки? Стоит ли делать
+    «у нас есть вебхуки, а у Acme нет» главным сообщением на лендинге?
+context:
+  scaffold_script: scaffold.sh

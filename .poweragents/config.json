@@ -1,0 +1,21 @@
+{
+  "prd_dir": "product/prd",
+  "legacy_below": 25,
+  "landing": {"mode": "ff", "target": "main", "auto_merge": true, "max_fix_rounds": 2},
+  "promote": {"to": "main", "mode": "ff"},
+  "claim": {"strategy": "none", "command": ""},
+  "forge": "gh",
+  "launcher": "bb",
+  "max_running": 3,
+  "min_free_gb": 15,
+  "models": {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "fable": "claude-fable-5-2"},
+  "checks": {"build": "", "test": "bash scripts/run_tests.sh", "lint": "", "blast": "python3 scripts/blast_radius.py"},
+  "verify": {"timeout_s": 900},
+  "shared_paths": ["CLAUDE.md", "README.md", "docs/harness-assumptions.md"],
+  "worktree": {"dir": ".claude/worktrees", "copy": [], "setup": ""},
+  "cleanup": {"commands": []},
+  "permission_mode": "auto",
+  "executor_rules": "prd-execution",
+  "budget": {"window_usd": 50, "weekly_usd": null, "reserve_pct": 20, "per_prd_usd": null},
+  "recovery": {"resume_max_context": 60000, "cache_ttl_s": 3600}
+}

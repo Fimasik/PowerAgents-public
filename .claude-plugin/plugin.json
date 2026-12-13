@@ -1,0 +1,17 @@
+{
+  "name": "power-agents",
+  "version": "0.1.0",
+  "description": "PowerAgents: curated library of AI agent prompts (commands, agents, skills) for product, research, marketing and delivery work.",
+  "author": { "name": "Dmitry Efimchyk" },
+  "repository": "https://github.com/yourusername/PowerAgents",
+  "license": "MIT",
+  "commands": "./.claude/commands/",
+  "agents": [
+    "./.claude/agents/research/researcher.md",
+    "./.claude/agents/research/competitor-watcher.md",
+    "./.claude/agents/quality/evaluator.md",
+    "./.claude/agents/quality/prd-validator.md"
+  ],
+  "skills": "./.claude/skills/",
+  "experimental": { "evals": "evals" }
+}

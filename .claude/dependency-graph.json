@@ -1,0 +1,959 @@
+{
+  "timestamp": "2026-12-10T13:26:50.232123",
+  "artifacts": {
+    "commands/create-prd": {
+      "type": "command",
+      "name": "create-prd",
+      "path": ".claude/commands/create-prd.md",
+      "depends_on": [
+        "agents/quality/prd-validator",
+        "agents/quality/evaluator"
+      ],
+      "depended_by": [],
+      "documents": [
+        "commands/hypothesis",
+        "commands/ship"
+      ]
+    },
+    "commands/estimate": {
+      "type": "command",
+      "name": "estimate",
+      "path": ".claude/commands/estimate.md",
+      "depends_on": [
+        "agents/research/researcher"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/learn": {
+      "type": "command",
+      "name": "learn",
+      "path": ".claude/commands/learn.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/pizdej"
+      ]
+    },
+    "commands/pizdej": {
+      "type": "command",
+      "name": "pizdej",
+      "path": ".claude/commands/pizdej.md",
+      "depends_on": [
+        "agents/quality/evaluator"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/ship": {
+      "type": "command",
+      "name": "ship",
+      "path": ".claude/commands/ship.md",
+      "depends_on": [
+        "skills/prd-execution"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/watch": {
+      "type": "command",
+      "name": "watch",
+      "path": ".claude/commands/watch.md",
+      "depends_on": [
+        "agents/research/competitor-watcher",
+        "agents/quality/evaluator"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/segment": {
+      "type": "command",
+      "name": "segment",
+      "path": ".claude/commands/segment.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/landing-page",
+        "commands/research-segment",
+        "commands/pizdej",
+        "commands/generate-ads",
+        "commands/create-prd"
+      ]
+    },
+    "commands/pa-init": {
+      "type": "command",
+      "name": "pa-init",
+      "path": ".claude/commands/pa-init.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/research-segment": {
+      "type": "command",
+      "name": "research-segment",
+      "path": ".claude/commands/research-segment.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/generate-ads",
+        "commands/hypothesis",
+        "commands/learn"
+      ]
+    },
+    "commands/research": {
+      "type": "command",
+      "name": "research",
+      "path": ".claude/commands/research.md",
+      "depends_on": [
+        "agents/research/researcher"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/wave": {
+      "type": "command",
+      "name": "wave",
+      "path": ".claude/commands/wave.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/merge": {
+      "type": "command",
+      "name": "merge",
+      "path": ".claude/commands/merge.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/md-to-pdf": {
+      "type": "command",
+      "name": "md-to-pdf",
+      "path": ".claude/commands/md-to-pdf.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/think": {
+      "type": "command",
+      "name": "think",
+      "path": ".claude/commands/think.md",
+      "depends_on": [
+        "skills/cognitive-bias-detector"
+      ],
+      "depended_by": [],
+      "documents": [
+        "commands/create-prd",
+        "commands/ship"
+      ]
+    },
+    "commands/landing-page": {
+      "type": "command",
+      "name": "landing-page",
+      "path": ".claude/commands/landing-page.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/generate-ads"
+      ]
+    },
+    "commands/hypothesis": {
+      "type": "command",
+      "name": "hypothesis",
+      "path": ".claude/commands/hypothesis.md",
+      "depends_on": [
+        "agents/quality/evaluator"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "commands/generate-ads": {
+      "type": "command",
+      "name": "generate-ads",
+      "path": ".claude/commands/generate-ads.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/hypothesis",
+        "commands/segment"
+      ]
+    },
+    "skills/using-git-worktrees": {
+      "type": "skill",
+      "name": "using-git-worktrees",
+      "path": ".claude/skills/using-git-worktrees/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/design-system-knowledge": {
+      "type": "skill",
+      "name": "design-system-knowledge",
+      "path": ".claude/skills/design-system-knowledge/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "skills/minimalist-landing-page"
+      ],
+      "documents": []
+    },
+    "skills/prd-template": {
+      "type": "skill",
+      "name": "prd-template",
+      "path": ".claude/skills/prd-template/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "skills/ajtbd-methodology",
+        "agents/quality/prd-validator"
+      ],
+      "documents": [
+        "commands/think",
+        "commands/ship"
+      ]
+    },
+    "skills/image-analysis": {
+      "type": "skill",
+      "name": "image-analysis",
+      "path": ".claude/skills/image-analysis/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/dev-workflow": {
+      "type": "skill",
+      "name": "dev-workflow",
+      "path": ".claude/skills/dev-workflow/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/ship"
+      ]
+    },
+    "skills/analytics-methodology": {
+      "type": "skill",
+      "name": "analytics-methodology",
+      "path": ".claude/skills/analytics-methodology/SKILL.md",
+      "depends_on": [
+        "skills/ajtbd-methodology",
+        "skills/cognitive-bias-detector"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/minimalist-landing-page": {
+      "type": "skill",
+      "name": "minimalist-landing-page",
+      "path": ".claude/skills/minimalist-landing-page/SKILL.md",
+      "depends_on": [
+        "skills/design-system-knowledge"
+      ],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/wave-orchestration": {
+      "type": "skill",
+      "name": "wave-orchestration",
+      "path": ".claude/skills/wave-orchestration/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/research-methodology": {
+      "type": "skill",
+      "name": "research-methodology",
+      "path": ".claude/skills/research-methodology/SKILL.md",
+      "depends_on": [
+        "skills/doc-templates"
+      ],
+      "depended_by": [
+        "agents/research/researcher"
+      ],
+      "documents": []
+    },
+    "skills/verification": {
+      "type": "skill",
+      "name": "verification",
+      "path": ".claude/skills/verification/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "agents/quality/evaluator"
+      ],
+      "documents": [
+        "commands/pizdej"
+      ]
+    },
+    "skills/lessons-learned": {
+      "type": "skill",
+      "name": "lessons-learned",
+      "path": ".claude/skills/lessons-learned/SKILL.md",
+      "depends_on": [
+        "skills/doc-templates"
+      ],
+      "depended_by": [],
+      "documents": [
+        "commands/ship",
+        "commands/pizdej"
+      ]
+    },
+    "skills/ajtbd-methodology": {
+      "type": "skill",
+      "name": "ajtbd-methodology",
+      "path": ".claude/skills/ajtbd-methodology/SKILL.md",
+      "depends_on": [
+        "skills/cognitive-bias-detector",
+        "skills/prd-template"
+      ],
+      "depended_by": [
+        "skills/analytics-methodology",
+        "agents/research/competitor-watcher"
+      ],
+      "documents": []
+    },
+    "skills/project-estimation": {
+      "type": "skill",
+      "name": "project-estimation",
+      "path": ".claude/skills/project-estimation/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/ad-generation-methodology": {
+      "type": "skill",
+      "name": "ad-generation-methodology",
+      "path": ".claude/skills/ad-generation-methodology/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": [
+        "commands/generate-ads"
+      ]
+    },
+    "skills/prd-execution": {
+      "type": "skill",
+      "name": "prd-execution",
+      "path": ".claude/skills/prd-execution/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "commands/ship"
+      ],
+      "documents": [
+        "commands/ship"
+      ]
+    },
+    "skills/cognitive-bias-detector": {
+      "type": "skill",
+      "name": "cognitive-bias-detector",
+      "path": ".claude/skills/cognitive-bias-detector/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "commands/think",
+        "skills/analytics-methodology",
+        "skills/ajtbd-methodology"
+      ],
+      "documents": [
+        "commands/pizdej"
+      ]
+    },
+    "skills/competitive-monitoring": {
+      "type": "skill",
+      "name": "competitive-monitoring",
+      "path": ".claude/skills/competitive-monitoring/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "agents/research/competitor-watcher"
+      ],
+      "documents": [
+        "commands/watch"
+      ]
+    },
+    "skills/typescript-patterns": {
+      "type": "skill",
+      "name": "typescript-patterns",
+      "path": ".claude/skills/typescript-patterns/SKILL.md",
+      "depends_on": [],
+      "depended_by": [],
+      "documents": []
+    },
+    "skills/doc-templates": {
+      "type": "skill",
+      "name": "doc-templates",
+      "path": ".claude/skills/doc-templates/SKILL.md",
+      "depends_on": [],
+      "depended_by": [
+        "skills/research-methodology",
+        "skills/lessons-learned"
+      ],
+      "documents": [
+        "commands/generate-ads",
+        "commands/hypothesis",
+        "commands/watch",
+        "commands/research-segment",
+        "commands/segment",
+        "commands/learn"
+      ]
+    },
+    "agents/research/researcher": {
+      "type": "agent",
+      "name": "researcher",
+      "path": ".claude/agents/research/researcher.md",
+      "depends_on": [
+        "skills/research-methodology"
+      ],
+      "depended_by": [
+        "commands/estimate",
+        "commands/research"
+      ],
+      "documents": []
+    },
+    "agents/research/competitor-watcher": {
+      "type": "agent",
+      "name": "competitor-watcher",
+      "path": ".claude/agents/research/competitor-watcher.md",
+      "depends_on": [
+        "skills/competitive-monitoring",
+        "skills/ajtbd-methodology"
+      ],
+      "depended_by": [
+        "commands/watch"
+      ],
+      "documents": []
+    },
+    "agents/quality/evaluator": {
+      "type": "agent",
+      "name": "evaluator",
+      "path": ".claude/agents/quality/evaluator.md",
+      "depends_on": [
+        "skills/verification"
+      ],
+      "depended_by": [
+        "commands/create-prd",
+        "commands/pizdej",
+        "commands/watch",
+        "commands/hypothesis"
+      ],
+      "documents": []
+    },
+    "agents/quality/prd-validator": {
+      "type": "agent",
+      "name": "prd-validator",
+      "path": ".claude/agents/quality/prd-validator.md",
+      "depends_on": [
+        "skills/prd-template"
+      ],
+      "depended_by": [
+        "commands/create-prd"
+      ],
+      "documents": []
+    }
+  },
+  "references": [
+    {
+      "source": "commands/create-prd",
+      "target": "agents/quality/prd-validator",
+      "type": "agent",
+      "pattern": "subagent_type: X",
+      "line": 95,
+      "documentation": false
+    },
+    {
+      "source": "commands/create-prd",
+      "target": "agents/quality/evaluator",
+      "type": "agent",
+      "pattern": "subagent_type: X",
+      "line": 108,
+      "documentation": false
+    },
+    {
+      "source": "commands/create-prd",
+      "target": "commands/hypothesis",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 165,
+      "documentation": true
+    },
+    {
+      "source": "commands/create-prd",
+      "target": "commands/ship",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 165,
+      "documentation": true
+    },
+    {
+      "source": "commands/estimate",
+      "target": "agents/research/researcher",
+      "type": "agent",
+      "pattern": "`X` agent",
+      "line": 52,
+      "documentation": false
+    },
+    {
+      "source": "commands/learn",
+      "target": "commands/pizdej",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 25,
+      "documentation": true
+    },
+    {
+      "source": "commands/pizdej",
+      "target": "agents/quality/evaluator",
+      "type": "agent",
+      "pattern": "`X` agent",
+      "line": 46,
+      "documentation": false
+    },
+    {
+      "source": "commands/ship",
+      "target": "skills/prd-execution",
+      "type": "skill",
+      "pattern": "Load `X` skill",
+      "line": 50,
+      "documentation": false
+    },
+    {
+      "source": "commands/watch",
+      "target": "agents/research/competitor-watcher",
+      "type": "agent",
+      "pattern": "subagent_type: X",
+      "line": 180,
+      "documentation": false
+    },
+    {
+      "source": "commands/watch",
+      "target": "agents/quality/evaluator",
+      "type": "agent",
+      "pattern": "subagent_type: X",
+      "line": 267,
+      "documentation": false
+    },
+    {
+      "source": "commands/segment",
+      "target": "commands/landing-page",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 138,
+      "documentation": true
+    },
+    {
+      "source": "commands/segment",
+      "target": "commands/research-segment",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 139,
+      "documentation": true
+    },
+    {
+      "source": "commands/segment",
+      "target": "commands/pizdej",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 140,
+      "documentation": true
+    },
+    {
+      "source": "commands/segment",
+      "target": "commands/generate-ads",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 141,
+      "documentation": true
+    },
+    {
+      "source": "commands/segment",
+      "target": "commands/create-prd",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 153,
+      "documentation": true
+    },
+    {
+      "source": "commands/research-segment",
+      "target": "commands/generate-ads",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 135,
+      "documentation": true
+    },
+    {
+      "source": "commands/research-segment",
+      "target": "commands/hypothesis",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 139,
+      "documentation": true
+    },
+    {
+      "source": "commands/research-segment",
+      "target": "commands/learn",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 141,
+      "documentation": true
+    },
+    {
+      "source": "commands/research",
+      "target": "agents/research/researcher",
+      "type": "agent",
+      "pattern": "`X` agent",
+      "line": 35,
+      "documentation": false
+    },
+    {
+      "source": "commands/think",
+      "target": "commands/create-prd",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 16,
+      "documentation": true
+    },
+    {
+      "source": "commands/think",
+      "target": "commands/ship",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 16,
+      "documentation": true
+    },
+    {
+      "source": "commands/think",
+      "target": "skills/cognitive-bias-detector",
+      "type": "skill",
+      "pattern": "Load `X` skill",
+      "line": 37,
+      "documentation": false
+    },
+    {
+      "source": "commands/landing-page",
+      "target": "commands/generate-ads",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 171,
+      "documentation": true
+    },
+    {
+      "source": "commands/hypothesis",
+      "target": "agents/quality/evaluator",
+      "type": "agent",
+      "pattern": "subagent_type: X",
+      "line": 54,
+      "documentation": false
+    },
+    {
+      "source": "commands/generate-ads",
+      "target": "commands/hypothesis",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 132,
+      "documentation": true
+    },
+    {
+      "source": "commands/generate-ads",
+      "target": "commands/segment",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 138,
+      "documentation": true
+    },
+    {
+      "source": "skills/prd-template",
+      "target": "commands/think",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 44,
+      "documentation": true
+    },
+    {
+      "source": "skills/prd-template",
+      "target": "commands/ship",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 263,
+      "documentation": true
+    },
+    {
+      "source": "skills/dev-workflow",
+      "target": "commands/ship",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 3,
+      "documentation": true
+    },
+    {
+      "source": "skills/analytics-methodology",
+      "target": "skills/ajtbd-methodology",
+      "type": "skill",
+      "pattern": "List: `X` \u2014 desc",
+      "line": 282,
+      "documentation": false
+    },
+    {
+      "source": "skills/analytics-methodology",
+      "target": "skills/cognitive-bias-detector",
+      "type": "skill",
+      "pattern": "List: `X` \u2014 desc",
+      "line": 283,
+      "documentation": false
+    },
+    {
+      "source": "skills/minimalist-landing-page",
+      "target": "skills/design-system-knowledge",
+      "type": "skill",
+      "pattern": "List: `X` \u2014 desc",
+      "line": 168,
+      "documentation": false
+    },
+    {
+      "source": "skills/research-methodology",
+      "target": "skills/doc-templates",
+      "type": "skill",
+      "pattern": "Use `X` skill",
+      "line": 8,
+      "documentation": false
+    },
+    {
+      "source": "skills/verification",
+      "target": "commands/pizdej",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 3,
+      "documentation": true
+    },
+    {
+      "source": "skills/lessons-learned",
+      "target": "commands/ship",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 125,
+      "documentation": true
+    },
+    {
+      "source": "skills/lessons-learned",
+      "target": "commands/pizdej",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 125,
+      "documentation": true
+    },
+    {
+      "source": "skills/lessons-learned",
+      "target": "skills/doc-templates",
+      "type": "skill",
+      "pattern": "Load `X` skill",
+      "line": 321,
+      "documentation": false
+    },
+    {
+      "source": "skills/ajtbd-methodology",
+      "target": "skills/cognitive-bias-detector",
+      "type": "skill",
+      "pattern": "List: `X` \u2014 desc",
+      "line": 247,
+      "documentation": false
+    },
+    {
+      "source": "skills/ajtbd-methodology",
+      "target": "skills/prd-template",
+      "type": "skill",
+      "pattern": "List: `X` \u2014 desc",
+      "line": 248,
+      "documentation": false
+    },
+    {
+      "source": "skills/ad-generation-methodology",
+      "target": "commands/generate-ads",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 224,
+      "documentation": true
+    },
+    {
+      "source": "skills/prd-execution",
+      "target": "commands/ship",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 3,
+      "documentation": true
+    },
+    {
+      "source": "skills/cognitive-bias-detector",
+      "target": "commands/pizdej",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 363,
+      "documentation": true
+    },
+    {
+      "source": "skills/competitive-monitoring",
+      "target": "commands/watch",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 3,
+      "documentation": true
+    },
+    {
+      "source": "skills/doc-templates",
+      "target": "commands/generate-ads",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 31,
+      "documentation": true
+    },
+    {
+      "source": "skills/doc-templates",
+      "target": "commands/hypothesis",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 33,
+      "documentation": true
+    },
+    {
+      "source": "skills/doc-templates",
+      "target": "commands/watch",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 34,
+      "documentation": true
+    },
+    {
+      "source": "skills/doc-templates",
+      "target": "commands/research-segment",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 37,
+      "documentation": true
+    },
+    {
+      "source": "skills/doc-templates",
+      "target": "commands/segment",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 38,
+      "documentation": true
+    },
+    {
+      "source": "skills/doc-templates",
+      "target": "commands/learn",
+      "type": "command",
+      "pattern": "/command-name",
+      "line": 39,
+      "documentation": true
+    },
+    {
+      "source": "agents/research/researcher",
+      "target": "skills/research-methodology",
+      "type": "skill",
+      "pattern": "YAML skills: array",
+      "line": 0,
+      "documentation": false
+    },
+    {
+      "source": "agents/research/competitor-watcher",
+      "target": "skills/competitive-monitoring",
+      "type": "skill",
+      "pattern": "YAML skills: array",
+      "line": 0,
+      "documentation": false
+    },
+    {
+      "source": "agents/research/competitor-watcher",
+      "target": "skills/ajtbd-methodology",
+      "type": "skill",
+      "pattern": "YAML skills: array",
+      "line": 0,
+      "documentation": false
+    },
+    {
+      "source": "agents/quality/evaluator",
+      "target": "skills/verification",
+      "type": "skill",
+      "pattern": "YAML skills: array",
+      "line": 0,
+      "documentation": false
+    },
+    {
+      "source": "agents/quality/prd-validator",
+      "target": "skills/prd-template",
+      "type": "skill",
+      "pattern": "YAML skills: array",
+      "line": 0,
+      "documentation": false
+    }
+  ],
+  "errors": [
+    {
+      "severity": "warning",
+      "artifact": "skills/using-git-worktrees",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/image-analysis",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/dev-workflow",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/analytics-methodology",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/minimalist-landing-page",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/wave-orchestration",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/lessons-learned",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/project-estimation",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/ad-generation-methodology",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    },
+    {
+      "severity": "warning",
+      "artifact": "skills/typescript-patterns",
+      "issue": "Orphan: No references to this artifact found",
+      "target": null,
+      "line": 0
+    }
+  ],
+  "summary": {
+    "total_artifacts": 40,
+    "total_references": 54,
+    "error_count": 0,
+    "warning_count": 10
+  }
+}
