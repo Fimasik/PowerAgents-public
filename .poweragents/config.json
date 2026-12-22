@@ -8,7 +8,6 @@
   "launcher": "bb",
   "max_running": 3,
   "min_free_gb": 15,
-  "models": {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "fable": "claude-fable-5-2"},
   "checks": {"build": "", "test": "bash scripts/run_tests.sh", "lint": "", "blast": "python3 scripts/blast_radius.py"},
   "verify": {"timeout_s": 900},
   "shared_paths": ["CLAUDE.md", "README.md", "docs/harness-assumptions.md"],

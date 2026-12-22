@@ -9,6 +9,8 @@ Fixture costs (USD per million tokens from tools/pa/prices.json):
   msg_u1 unknown model                                      = unpriced
   msg_old sonnet-4-6 in 2020                                = 3.0
 """
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -55,6 +57,31 @@ class Cost(unittest.TestCase):
         hour = dict(five, cw5=0, cw1h=1000000)
         self.assertAlmostEqual(usage.request_cost(five, prices), 2.5)
         self.assertAlmostEqual(usage.request_cost(hour, prices), 4.0)
+
+    def test_version_newer_than_the_table_is_priced_as_the_newest_of_its_family(self):
+        import usage
+        rows = {k: {"input": n} for n, k in enumerate(
+            ["claude-opus-4", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-10"])}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for model in ("claude-opus-5-11", "claude-opus-6", "claude-opus-6"):
+                self.assertIs(usage.price_of(model, rows), rows["claude-opus-5-10"])
+        self.assertEqual(err.getvalue().count("claude-opus-6 is not in prices.json"), 1)
+
+    def test_known_and_older_versions_keep_the_longest_prefix(self):
+        import usage
+        rows = {k: {"input": n} for n, k in enumerate(
+            ["claude-opus-4", "claude-opus-5", "claude-opus-5-5"])}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for model, key in (("claude-opus-4-8", "claude-opus-4"),
+                               ("claude-opus-4-5-20251101", "claude-opus-4"),
+                               ("claude-opus-5-20260101", "claude-opus-5"),
+                               ("claude-opus-5-5", "claude-opus-5-5"),
+                               ("claude-opus-5-5-20260901", "claude-opus-5-5")):
+                self.assertIs(usage.price_of(model, rows), rows[key], model)
+            self.assertIsNone(usage.price_of("claude-newfamily-1", rows))
+        self.assertEqual(err.getvalue(), "")
 
     def test_unknown_model_is_flagged_not_priced_as_zero(self):
         d = cli_json("window", "--hours", "5", "--now", NOON)

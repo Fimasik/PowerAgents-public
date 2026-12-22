@@ -78,7 +78,10 @@ fi
 for file in $STAGED_FILES; do
     if [[ "$file" == .claude/commands/* ]] || \
        [[ "$file" == .claude/skills/* ]] || \
-       [[ "$file" == .claude/agents/* ]]; then
+       [[ "$file" == .claude/agents/* ]] || \
+       [[ "$file" == .poweragents/config.json ]] || \
+       [[ "$file" == tools/pa/config.example.json ]] || \
+       [[ "$file" == tools/pa/routing.json ]]; then
         ARTIFACTS_CHANGED=true
         break
     fi

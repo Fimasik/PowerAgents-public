@@ -4,8 +4,9 @@
 Source: ~/.claude/projects/**/*.jsonl, sub-agent transcripts (subagents/) included;
 --projects-dir or $PA_PROJECTS_DIR overrides. A request is one assistant message id
 (counted once however many lines repeat it); its cost is its token counts times the
-price table tools/pa/prices.json (longest model-id prefix wins). A model missing from
-the table is counted in tokens and flagged `unpriced`, never priced as zero.
+price table tools/pa/prices.json (longest model-id prefix wins; a version
+newer than the table is priced as the newest one of its family, with a warning). A
+model of a family missing from the table is counted in tokens and flagged `unpriced`, never priced as zero.
 
 Subcommands:
   window [--hours 5]              spend in the last N hours and the last 7 days, by model
@@ -43,6 +44,9 @@ LIMIT_PATTERN = re.compile(
     r"(?:\((?P<tz>[^)]+)\))?\s*$", re.I)
 LIMIT_WORD = re.compile(r"limit", re.I)
 NO_COMMAND = "(none)"
+# claude-<family>-<major>[-<minor>]; an 8-digit release date is not a minor version
+MODEL_ID = re.compile(r"claude-([a-z]+)-(\d{1,2})(?!\d)(?:-(\d{1,2})(?!\d))?")
+_estimated = set()  # models already warned about in this run
 # user records that continue the running turn instead of starting a new one
 NOT_A_TURN = ("<task-notification>", "<local-command-stdout>", "<local-command-caveat>",
               "[bb system", "[bb message from thread", "[Request interrupted")
@@ -86,7 +90,25 @@ def load_prices(path=PRICES):
     return data["models"]
 
 
+def model_version(model):
+    """('opus', (5, 6)) of 'claude-opus-5-6[-date]', or None for another shape."""
+    m = MODEL_ID.match(str(model))
+    return (m.group(1), (int(m.group(2)), int(m.group(3) or 0))) if m else None
+
+
 def price_of(model, prices):
+    """Longest-prefix row; a version newer than its whole family takes the newest row."""
+    parsed = model_version(model)
+    if parsed:
+        family, version = parsed
+        known = [(v[1], key) for key in prices for v in [model_version(key)]
+                 if v and v[0] == family]
+        if known and version > max(known)[0]:
+            newest = max(known)[1]
+            if model not in _estimated:
+                _estimated.add(model)
+                warn("%s is not in prices.json, priced as %s; add its row" % (model, newest))
+            return prices[newest]
     best = None
     for key in prices:
         if str(model).startswith(key) and (best is None or len(key) > len(best)):

@@ -35,6 +35,11 @@ try:
 except ImportError:
     HAS_YAML = False
 
+# Where a model is chosen, besides agents and commands
+MODEL_SELECTION_FILES = (".poweragents/config.json", "tools/pa/config.example.json",
+                         "tools/pa/routing.json")
+VERSIONED_MODEL = re.compile(r"claude-(?:[a-z]+-)?\d[\w.-]*")
+
 
 @dataclass
 class Reference:
@@ -503,6 +508,7 @@ class DependencyValidator:
         self._check_self_containment()
         self._check_duplicate_agent_skills()
         self._check_frontmatter_parseable()
+        self._check_model_pins()
 
     def _check_broken_references(self) -> None:
         """Check for references to non-existent artifacts."""
@@ -646,6 +652,27 @@ class DependencyValidator:
                         issue=f"Duplicate skill entry in frontmatter: '{name}'"
                     ))
                 seen.add(name)
+
+    def _check_model_pins(self) -> None:
+        """Check that model selection names families (opus), never versions (claude-opus-5-6).
+
+        A versioned id keeps running the old model after a release. Prices
+        (tools/pa/prices.json) and test fixtures need exact ids and are not scanned.
+        """
+        files = [self.base_path / rel for rel in MODEL_SELECTION_FILES]
+        for folder in ("agents", "commands"):
+            files += sorted((self.base_path / ".claude" / folder).rglob("*.md"))
+        for path in files:
+            if not path.is_file():
+                continue
+            for num, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                for pin in VERSIONED_MODEL.findall(line):
+                    self.errors.append(ValidationError(
+                        severity="error",
+                        artifact=str(path.relative_to(self.base_path)),
+                        issue=f"Model pinned to a version: '{pin}' - use the family name",
+                        line_num=num
+                    ))
 
     def _check_frontmatter_parseable(self) -> None:
         """Check that every agent's frontmatter parsed cleanly.
