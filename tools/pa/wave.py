@@ -2,8 +2,9 @@
 """Wave controller: run the PRD queue in parallel sessions without a model.
 
 Reads PRD frontmatter from the target branch and an append-only event journal,
-launches every eligible `ready` PRD in its own worktree and session, detects
-landed PRDs, cleans up after them and collects their Closure into an inbox.
+launches the `ready` PRDs of a pool the owner started, each in its own worktree and session,
+detects landed PRDs, cleans up after them and collects their Closure into an inbox. When the
+pool is done it tells the control thread, removes its schedule and waits for the next start.
 
 Config: .poweragents/config.json in the repo root (example: tools/pa/config.example.json),
         with .poweragents/config.local.json of the main checkout on top (git-ignored, personal).
@@ -27,10 +28,19 @@ Landing: risk decides who lands (routing `verify`): `checks` -> the executor lan
          requests (tools/pa/forge.py).
 
 Subcommands:
-  tick [--dry-run]     launch / land / stall / escalate; silent unless something changed
+  start [--control NAME]
+                       the owner's command: a pool of the PRDs ready now ($BB_THREAD_ID or NAME
+                       is the control thread), the schedule installed, one tick, the brief
+  stop [--hard]        no pool member launches any more; running work lands, then the pool
+                       ends. --hard: stop every session, leave the PRDs to the owner
+  tick [--dry-run] [--scheduled]
+                       land / review / stall / escalate, launch pool members, end a done pool;
+                       silent unless something changed. --scheduled (the schedule's own call):
+                       with no pool to serve, the schedule removes itself
   route ID             model effort profile verify of a PRD, and what decided each
-  relaunch ID [--escalate]
-                       fresh session on the same branch; --escalate: one ladder step up
+  relaunch ID [--escalate] [--control NAME]
+                       fresh session on the same branch; --escalate: one ladder step up; with
+                       no pool running it reopens one ($BB_THREAD_ID or NAME) so it is landed
   status               one row per PRD: id, class, state
   brief [--new]        one screen, at most 25 lines (--new: only changes, else nothing)
   schedule install [--every S] | remove | status
@@ -39,7 +49,7 @@ Subcommands:
   questions            '## Questions for the owner' of running and landed PRDs
   hold ID | release ID keep a PRD from launching / allow it again
   release --all        lift a hold of everything (after a weekly limit)
-  attach | detach      record $BB_THREAD_ID as the control thread / forget it
+  attach | detach      record $BB_THREAD_ID as the control thread / forget it (starts nothing)
   events [--tail N]    the raw journal
   profile-check [--profile NAME] [--model sonnet]
                        prompt tokens of a session's first request, with and without NAME
@@ -63,6 +73,7 @@ import re
 import shlex
 import stat
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -71,6 +82,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cleanup  # noqa: E402  (tools/pa/cleanup.py, same directory)
 import forge  # noqa: E402  (tools/pa/forge.py, same directory)
 import prd  # noqa: E402  (tools/pa/prd.py, same directory)
 import usage  # noqa: E402  (tools/pa/usage.py, same directory)
@@ -116,8 +128,8 @@ LOCK_MAX_SECONDS = 2 * 3600  # a live owner's lock (a tick that hangs)
 EVENTS = ("launched", "relaunched", "landed", "cleaned", "stalled", "held", "released",
           "note", "budget_hold", "limit_hit", "recovered", "held_all", "released_all",
           "review_started", "review_verdict", "fix_round", "needs_human", "promoted",
-          "claimed", "claim_lost")
-GLOBAL = 0  # the `prd` of events about the whole wave (budget_hold, held_all, released_all)
+          "claimed", "claim_lost", "pool_started", "pool_stopped", "pool_done", "pool_left")
+GLOBAL = 0  # the `prd` of events about the whole wave (budget_hold, held_all, pool_*, ...)
 WINDOW_HOURS = 5
 RESUME = "The usage limit has reset. Continue from the PRD's Progress block."
 REVIEW_MODEL = "fable"  # the evaluator's model: always the best available
@@ -147,7 +159,7 @@ DEFAULTS = {
     "checks": {},
     "shared_paths": ["CLAUDE.md", "README.md"],
     "worktree": {"dir": ".claude/worktrees", "copy": [], "setup": ""},
-    "cleanup": {"commands": []},
+    "cleanup": dict(cleanup.DEFAULTS, commands=[]),
     "permission_mode": "auto",
     "executor_rules": RULES_SKILL,
     "notify": "parent",  # parent: sessions are children of the control thread | none
@@ -480,7 +492,8 @@ GATE = {"review": None, "gated": None, "fix_head": None, "verdict": None, "misse
 
 
 def blank_rt():
-    rt = {"launch": None, "landed": False, "cleaned": False, "stalled": False, "held": False,
+    rt = {"launch": None, "landed": False, "cleaned": False, "cleanup_due": False,
+          "stalled": False, "held": False,
           "relaunches": 0, "limit": None, "claim_lost": False, "claimed": False,
           "claim_rejects": 0}
     rt.update(GATE)
@@ -497,8 +510,8 @@ def fold(events):
         s = st.setdefault(ev["prd"], blank_rt())
         kind = ev["event"]
         if kind == "launched":
-            s.update(launch=ev, landed=False, cleaned=False, stalled=False, relaunches=0,
-                     limit=None, claim_lost=False, **GATE)
+            s.update(launch=ev, landed=False, cleaned=False, cleanup_due=False, stalled=False,
+                     relaunches=0, limit=None, claim_lost=False, **GATE)
         elif kind == "relaunched":  # a fresh session: the owner's or the ladder's new start
             s.update(launch=ev, stalled=False, relaunches=s["relaunches"] + 1, limit=None,
                      **GATE)
@@ -528,9 +541,9 @@ def fold(events):
         elif kind == "recovered":
             s.update(stalled=False, limit=None)
         elif kind == "landed":
-            s["landed"] = True
+            s.update(landed=True, cleanup_due=ev.get("cleanup") == "deferred")
         elif kind == "cleaned":
-            s["cleaned"] = True
+            s.update(cleaned=True, cleanup_due=False)
         elif kind == "stalled":
             s.update(stalled=True, stall_reason=ev.get("reason"))
         elif kind == "held":
@@ -567,6 +580,107 @@ def limit_active(wave, now=None):
 def in_flight(runtime):
     """Launched and not landed (running or stalled)."""
     return {n: s for n, s in runtime.items() if s["launch"] and not s["landed"]}
+
+
+HARD_STOP = "hard stop"  # the needs_human reason of `stop --hard`
+
+
+class Halted(Exception):
+    """`stop --hard` came in while a tick ran: the tick acts no more. Not a WaveError, so no
+    handler on the way takes it for a failed step and tries something else."""
+
+
+def hard_stopped(events):
+    """The last pool event is a `stop --hard`: nothing is spawned, resumed or landed until
+    the owner's next `start` or `relaunch`."""
+    for ev in reversed(events):
+        if ev["event"] in ("pool_started", "pool_done"):
+            return False
+        if ev["event"] == "pool_stopped" and ev.get("hard"):
+            return True
+    return False
+
+
+def halt_check(ctx):
+    """Right before a tick spawns, resumes or lands: Halted after a hard stop."""
+    if getattr(ctx, "guard", False) and hard_stopped(read_events(ctx)):
+        raise Halted()
+
+
+def started_across(ctx, runner, num, item, session):
+    """A session this tick started or resumed while `stop --hard` came in: it is stopped too
+    and left to the owner, like the ones the stop saw."""
+    if not getattr(ctx, "guard", False) or not hard_stopped(read_events(ctx)):
+        return
+    try:
+        runner.stop(session)
+    except (WaveError, OSError) as exc:  # a repeated `stop --hard` tries it again
+        warn("%03d: %s" % (num, exc))
+        append_event(ctx, GLOBAL, "note", reason="hard stop: not stopped %s" % session)
+    if not (fold(read_events(ctx)).get(num) or {}).get("needs_human"):
+        needs_human(ctx, num, item, HARD_STOP, "its session %s started while `stop --hard` "
+                    "came in and was stopped" % session)
+    raise Halted()
+
+
+def worked_on(runtime, alive=()):
+    """In-flight PRDs the controller still works on: the one notion behind launch slots and the
+    pool's life. Running, in review, stalled while a usage-limit recovery is pending, or with a
+    session alive again (`alive`: in-flight ids whose session this tick saw running, e.g. the
+    owner answered in a stalled thread). One that needs the owner counts only while its session
+    runs, and never after a hard stop."""
+    out = []
+    for num, s in in_flight(runtime).items():
+        human = s.get("needs_human")
+        if human:
+            if num in alive and human.get("reason") != HARD_STOP:
+                out.append(num)
+        elif not s.get("stalled") or s.get("limit") or num in alive:
+            out.append(num)
+    return sorted(out)
+
+
+CLEANUP_WAITS = ("landed; its worktree and branch go when its session ends, the pool "
+                 "stays open until then")
+
+
+def cleanup_due(runtime):
+    """Landed while its session still ran; the worktree and session are not cleaned yet."""
+    return sorted(n for n, s in runtime.items()
+                  if s["launch"] and s["landed"] and s.get("cleanup_due") and not s["cleaned"])
+
+
+def pool_state(events):
+    """The pool the owner started and that has not ended, or None.
+
+    ids: its members (PRDs ready at a `start`); flight: PRDs in flight at a start, reported
+    with it; stopped: `stop` was given, no member launches any more."""
+    pool = None
+    for ev in events:
+        kind = ev["event"]
+        if kind == "pool_started":
+            if pool is None:
+                pool = {"ids": set(), "flight": set(), "stopped": False, "left": {}}
+            pool["ids"].update(int(n) for n in ev.get("ids") or [])
+            pool["flight"].update(int(n) for n in ev.get("flight") or [])
+            pool["stopped"] = False  # a start is the owner's command again
+        elif kind == "pool_stopped" and pool is not None:
+            pool["stopped"] = True
+            if ev.get("hard"):
+                pool = None
+        elif kind == "pool_left" and pool is not None:  # no longer ready: needs a new start
+            for row in ev.get("left") or []:
+                pool["ids"].discard(int(row["prd"]))
+                pool["left"][int(row["prd"])] = row.get("reason", "")
+        elif kind == "pool_done":
+            pool = None
+    return pool
+
+
+def poolable(states):
+    """What a `start` takes: not excluded by its own state (status ready, not held, not owned
+    by someone else, not legacy); needs and a busy touch only make it wait."""
+    return sorted(n for n, s in states.items() if s == "eligible" or s.startswith("blocked: "))
 
 
 # ---------------------------------------------------------------- eligibility
@@ -693,6 +807,12 @@ class FakeLauncher(object):
     def resume(self, session, text):
         self.record({"op": "resume", "session": session, "text": text})
 
+    def tell(self, session, text):
+        self.record({"op": "tell", "session": session, "text": text})
+
+    def stop(self, session):
+        self.record({"op": "stop", "session": session})
+
 
 class BbLauncher(object):
     """bb threads: one thread per PRD, the worktree as its environment.
@@ -784,6 +904,14 @@ class BbLauncher(object):
         rc, out, err = self.call("thread", "tell", session, text)
         if rc != 0:
             raise WaveError("bb thread tell %s failed: %s" % (session, (out + err).strip()[:200]))
+
+    def tell(self, session, text):
+        self.resume(session, text)
+
+    def stop(self, session):
+        rc, out, err = self.call("thread", "stop", session)
+        if rc != 0:
+            raise WaveError("bb thread stop %s failed: %s" % (session, (out + err).strip()[:200]))
 
 
 def parse_json(out):
@@ -940,6 +1068,28 @@ class CliLauncher(object):
         problem = self.start(session, meta, ["-p", text, "--resume", session], [])
         if problem:
             raise WaveError(problem)
+
+    def tell(self, session, text):
+        """No thread to write to: the owner's inbox file, and stdout."""
+        path = self.ctx.path("inbox", "pool.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path), "a", encoding="utf-8") as fh:
+            fh.write("## %s (to %s)\n\n%s\n\n"
+                     % (datetime.datetime.now().isoformat(timespec="seconds"), session, text))
+        print(text)
+
+    def stop(self, session):
+        """Terminate the recorded process (its own process group: started detached)."""
+        if not self.alive(session):
+            return
+        pid = int(self.file(session, "pid").read_text().split("\n")[0])
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError as exc:
+                raise WaveError("cli session %s: %s" % (session, exc))
 
 
 def launcher(ctx):
@@ -1154,6 +1304,7 @@ def spawn_session(ctx, runner, num, item, wt, branch, model, effort, note=""):
         append_event(ctx, num, "note", reason="launch refused: %s" % reason)
         raise WaveError(reason)
     parent = control_thread(ctx) if ctx.cfg["notify"] == "parent" else ""
+    halt_check(ctx)
     return runner.spawn({
         "prd": num, "worktree": str(wt), "branch": branch,
         "model": ctx.cfg["models"].get(model, model), "effort": effort,
@@ -1261,12 +1412,14 @@ def launch(ctx, runner, num, item):
         route, _ = resolve(ctx, item["fm"])
         model, effort = route["model"], route["effort"]
         session = spawn_session(ctx, runner, num, item, wt, branch, model, effort)
-    except (WaveError, OSError) as exc:
+    except (WaveError, OSError, Halted) as exc:
         if created:  # undo, so the next tick can try again cleanly
             drop_settings(wt)
             git(ctx.main, "worktree", "remove", str(wt))
             if not commits_ahead(ctx, branch):
                 git(ctx.main, "branch", "-d", branch)
+        if isinstance(exc, Halted):
+            raise
         raise WaveError(str(exc))
     if ctx.local:  # the gate trusts this copy, not the live file the executor edits
         snap = snapshot_path(ctx, num)
@@ -1277,6 +1430,7 @@ def launch(ctx, runner, num, item):
     append_event(ctx, num, "launched", session=session, model=model, effort=effort,
                  worktree=str(wt), branch=branch, base=rev(ctx, ctx.target_ref) or "",
                  **task_fields(item))
+    started_across(ctx, runner, num, item, session)
     print("launched %03d %s (%s, %s) %s" % (num, item["slug"], model, effort, session))
 
 
@@ -1303,6 +1457,7 @@ def relaunch(ctx, runner, num, item, last, escalate, archive_old=True):
                  worktree=wt, branch=branch, old_session=last.get("session"),
                  base=last.get("base", ""),
                  **dict(task_fields(item), **{"from": "%s/%s" % old, "to": "%s/%s" % new}))
+    started_across(ctx, runner, num, item, session)
     if archive_old:
         runner.archive(last.get("session", ""))
     print("relaunched %03d %s/%s -> %s/%s %s" % ((num,) + old + new + (session,)))
@@ -1453,15 +1608,18 @@ def recover_one(ctx, runner, prds, runtime, wave):
         return False
     for num, rt in sorted(in_flight(runtime).items()):
         lim = rt.get("limit")
-        if not lim:
+        if not lim or rt.get("needs_human"):  # a hard stop left it to the owner
             continue
         size = lim.get("context")
         try:
             if size is not None and size <= threshold(ctx) and not lim.get("archived"):
                 if not runner.auto_retry:
+                    halt_check(ctx)
                     runner.resume(lim.get("session", ""), RESUME)
                 append_event(ctx, num, "recovered", how="resume", context=size,
                              session=lim.get("session"), sent=not runner.auto_retry)
+                if not runner.auto_retry:
+                    started_across(ctx, runner, num, prds.get(num), lim.get("session", ""))
             else:
                 item = gated_item(ctx, num, prds.get(num))
                 if not item:
@@ -1619,28 +1777,85 @@ def write_inbox(ctx, num, item):
 
 
 def clean_up(ctx, runner, num, launch_ev):
-    """Archive the session, remove the worktree (never forced), delete a merged branch."""
+    """clean_up_steps; no error leaves a landing without its `cleaned` event, and a
+    worktree left in place is reported to the owner in the PRD's inbox entry."""
+    try:
+        notes = clean_up_steps(ctx, runner, num, launch_ev)
+    except Exception as exc:  # any error: journalled as a note, never retried silently
+        notes = ["cleanup failed: %s: %s" % (type(exc).__name__, exc)]
+    wt = launch_ev.get("worktree", "")
+    if wt and Path(wt).exists():
+        notes.append("worktree %s needs the owner" % wt)
+        path = ctx.path("inbox", "%03d.md" % num)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(str(path), "a", encoding="utf-8") as fh:
+                fh.write("\n## Cleanup - NEEDS THE OWNER\n%s\n"
+                         % "\n".join("- %s" % n for n in notes))
+        except OSError:
+            pass
+    return notes
+
+
+def clean_up_steps(ctx, runner, num, launch_ev):
+    """After a landing only: archive the session, remove the worktree's builds, copy its
+    kept artifacts into the main checkout (never overwriting: one that differs from main's
+    is saved next to it as `<stem>.PRD-NNN<ext>`), remove the worktree (never forced),
+    delete the branch only when the target holds it, run `cleanup.commands`, then
+    remove DerivedData of worktrees that are gone (when enabled)."""
     runner.archive(launch_ev.get("session", ""))
     wt = launch_ev.get("worktree", "")
+    opts = cleanup.settings(ctx.cfg)
     notes = []
     left = remove_review(ctx, review_dir(ctx, num), num)  # a reviewer outliving its verdict
     if left:
         notes.append("review worktree had: %s" % clip(left, 120))
     if wt and Path(wt).exists():
-        drop_settings(wt)
-        rc, out = git(ctx.main, "worktree", "remove", wt)
-        if rc != 0:
-            last = out.strip().splitlines()
-            notes.append("worktree %s left in place: %s" % (wt, last[-1] if last else "?"))
+        try:
+            cleanup.builds(wt, out=lambda line: None, keep_dirs=opts.get("keep_dirs"))
+        except (cleanup.Refused, OSError) as exc:
+            notes.append("builds kept: %s" % exc)
+        rc, dirty = git(wt, "status", "--porcelain", "--untracked-files=no")
+        kept = skipped = None
+        if rc != 0 or dirty.strip():  # it stays: nothing is moved out of it
+            notes.append("worktree %s left in place: modified tracked files: %s"
+                         % (wt, clip(" ".join(dirty.split()), 120)))
+        else:
+            try:
+                kept = cleanup.keep_artifacts(wt, ctx.main, opts.get("keep_dirs"),
+                                              tag="PRD-%03d" % num)
+                skipped = kept[1]
+            except (cleanup.Refused, OSError) as exc:  # removing it now would lose them
+                notes.append("worktree %s left in place: artifacts not copied: %s" % (wt, exc))
+        if skipped:
+            notes.append("differs from main, not copied: %s" % clip(", ".join(skipped), 120))
+        if kept is not None and kept.saved:
+            notes.append("differs from main, saved: %s" % clip(", ".join(
+                "%s as %s" % (rel, Path(as_).name) for rel, as_ in kept.saved), 160))
+        if skipped is not None:
+            drop_settings(wt)
+            rc, out = git(ctx.main, "worktree", "remove", wt)
+            if rc != 0:
+                last = out.strip().splitlines()
+                notes.append("worktree %s left in place: %s"
+                             % (wt, last[-1] if last else "?"))
     branch = launch_ev.get("branch", "")
     if branch and branch_exists(ctx, branch):
-        rc, out = git(ctx.main, "branch", "-d", branch)
-        if rc != 0:
-            notes.append("branch %s kept (not merged)" % branch)
+        if git(ctx.main, "merge-base", "--is-ancestor", "refs/heads/%s" % branch,
+               ctx.target_ref)[0] != 0:
+            notes.append("branch %s kept (not merged into %s)" % (branch, ctx.target))
+        else:
+            rc, out = git(ctx.main, "branch", "-d", branch)
+            if rc != 0:
+                notes.append("branch %s kept: %s" % (branch, last_line(out)))
     for cmd in ctx.cfg["cleanup"].get("commands") or []:
         rc, out = run(cmd.replace("{worktree}", wt), ctx.main, shell=True)
         if rc != 0:
             notes.append("cleanup command failed: %s" % cmd)
+    try:
+        cleanup.derived_data(ctx.main, ctx.cfg, out=lambda line: None)
+    except (cleanup.Refused, OSError) as exc:
+        notes.append("DerivedData not cleaned: %s" % exc)
     return notes
 
 
@@ -1814,6 +2029,7 @@ def fix_round(ctx, runner, num, item, rt, head, reason, details, drift=False):
     session = rt["launch"].get("session", "")
     try:
         hint = (NO_TAG_HINT if ctx.public else TAG_HINT) % num
+        halt_check(ctx)
         runner.resume(session, FIX_TEXT % (done + 1, limit, hint) + details)
     except (WaveError, OSError) as exc:
         needs_human(ctx, num, item, "cannot resume the executor for a fix round: %s" % exc,
@@ -1823,6 +2039,7 @@ def fix_round(ctx, runner, num, item, rt, head, reason, details, drift=False):
     append_event(ctx, num, "fix_round", round=done + 1, head=head, reason=reason,
                  session=session, **extra)
     review_log(ctx, num, "fix round %d (%s)\n%s" % (done + 1, reason, details))
+    started_across(ctx, runner, num, item, session)
     print("fix round %d %03d: %s" % (done + 1, num, reason))
 
 
@@ -1925,6 +2142,7 @@ def worktree_drift(ctx, wt, head):
 def start_review(ctx, runner, num, item, rt, head, pack):
     """Detached review worktree, `review` profile, evaluator session (the evidence pack
     was built by the mechanical step)."""
+    halt_check(ctx)
     rwt = review_dir(ctx, num)
     remove_review(ctx, rwt, num)
     git(ctx.main, "worktree", "prune")
@@ -1955,6 +2173,7 @@ def start_review(ctx, runner, num, item, rt, head, pack):
     append_event(ctx, num, "review_started", session=session, worktree=str(rwt), head=head,
                  round=rt["fix_rounds"] + 1, model=model, effort=effort,
                  nonce_sha256=digest(nonce))
+    started_across(ctx, runner, num, item, session)
     print("review %03d started (%s, %s) %s" % (num, model, effort, session))
 
 
@@ -2092,11 +2311,13 @@ def land_ff(ctx, runner, num, item, rt, reviewed):
             return fix_round(ctx, runner, num, item, rt, expected,
                              "mechanical red after rebase",
                              "\n".join("- " + f for f in failures))
+    halt_check(ctx)
     try:
         shipped = ship_in_worktree(ctx, num, item, wt, expected)
     except WaveError as exc:
         return needs_human(ctx, num, item, "PROCEED, not landed: %s" % exc)
     before = rev(ctx, ctx.target_ref)
+    halt_check(ctx)
     rc, out = git(ctx.main, "merge", "--ff-only", "-q", shipped)
     if rc != 0:
         return needs_human(ctx, num, item, "PROCEED, not landed: merge --ff-only of %s refused "
@@ -2173,10 +2394,12 @@ def pr_land(ctx, runner, num, item, rt):
             drift = worktree_drift(ctx, wt, head)
             if drift:
                 return unclean_round(ctx, runner, num, item, rt, head, drift)
+            halt_check(ctx)
             try:
                 ship_in_worktree(ctx, num, item, wt, head)
             except WaveError as exc:  # e.g. a commit hook refused it: not a retry
                 return needs_human(ctx, num, item, "the shipped commit failed: %s" % exc)
+            halt_check(ctx)
             rc, out = git(wt, "push", "-q", "origin", branch)
             if rc != 0:
                 return needs_human(ctx, num, item, "push of the shipped commit refused: %s"
@@ -2190,6 +2413,7 @@ def pr_land(ctx, runner, num, item, rt):
                 review_log(ctx, num, "pull request #%s labelled %s" % (pr["number"], READY_LABEL))
                 print("labelled #%s %s (auto_merge is off)" % (pr["number"], READY_LABEL))
             return
+        halt_check(ctx)
         try:
             # refused when the pull request's head is another commit; public: a neutral subject
             f.merge(pr["number"], head,
@@ -2389,6 +2613,7 @@ def claim_git(ctx, num, item, me, rt):
                     "chore: claim PRD-%03d (PRD-%03d)" % (num, num))
             trace.record(ctx.common, num, [git_out(tmp, "rev-parse", "HEAD").strip()],
                          "controller")
+            halt_check(ctx)
             rc, out = git(tmp, "push", "-q", "origin", "HEAD:refs/heads/%s" % ctx.target)
         finally:  # a throwaway checkout of one commit; nothing in it is work
             git(ctx.main, "worktree", "remove", "--force", str(tmp))
@@ -2472,8 +2697,13 @@ def take_lock(ctx):
 
 # ---------------------------------------------------------------- commands
 
-def locked(ctx, action, busy=0):
+def locked(ctx, action, busy=0, wait=0):
+    """`action` under the tick lock; an owner's command waits up to `wait` seconds for it."""
     lock = take_lock(ctx)
+    deadline = time.time() + wait
+    while lock is None and time.time() < deadline:
+        time.sleep(1)
+        lock = take_lock(ctx)
     if lock is None:
         print("wave: another tick holds the lock; nothing done")
         return busy
@@ -2487,11 +2717,143 @@ def locked(ctx, action, busy=0):
 def cmd_tick(ctx, args):
     if args.dry_run:
         return tick(ctx, None, dry=True)
+    ctx.scheduled = args.scheduled
 
     def action():
         ctx.path("last-tick").touch()  # the lock goes with the tick; its time stays here
         return tick(ctx, launcher(ctx), dry=False)
-    return locked(ctx, action)
+    rc = locked(ctx, action)
+    finish_schedule(ctx)
+    return rc
+
+
+def finish_schedule(ctx):
+    """Remove the schedule when a pool ended; True unless a removal failed.
+
+    Last, after the journal, the message and the lock: removing a launchd job stops the tick
+    it runs (bootout), and bb does not say what deleting an automation does to its run in
+    progress. Checked against the journal again first: a pool started since then keeps it.
+    A failed removal is journalled, shown by `status`, and retried by the next scheduled tick."""
+    if not getattr(ctx, "end_schedule", False):
+        return True
+    ctx.end_schedule = False
+    if pool_state(read_events(ctx)) is not None:
+        print("schedule: kept, a new pool has started")
+        return True
+    removed, broken = remove_schedules(ctx)
+    if removed:
+        print("schedule: removed from %s" % ", ".join(removed))
+    if broken:
+        append_event(ctx, GLOBAL, "note", schedule="left", reason="not removed: %s"
+                     % ", ".join(broken))
+        print("SCHEDULE NOT REMOVED (%s): wave.py schedule remove" % ", ".join(broken))
+        return False
+    if removed and schedule_left(read_events(ctx)):
+        append_event(ctx, GLOBAL, "note", schedule="removed")
+    return True
+
+
+def schedule_left(events):
+    """The last schedule note says a removal failed."""
+    notes = [e for e in events if e["event"] == "note" and e.get("schedule")]
+    return bool(notes) and notes[-1]["schedule"] == "left"
+
+
+def schedule_installed(ctx):
+    try:
+        adapters, _ = schedules(ctx)
+        return any(a.installed() for a in adapters)
+    except (WaveError, OSError):
+        return False
+
+
+def control_of(args):
+    return os.environ.get("BB_THREAD_ID", "").strip() or (getattr(args, "control", "") or "").strip()
+
+
+def open_pool(ctx, control, ids, flight, pool):
+    """The owner's start: schedule, control thread, `pool_started`. A refused install changes
+    nothing. A running pool keeps its schedule (and its `--every`)."""
+    if pool is None or not schedule_installed(ctx):
+        install_schedule(ctx)
+    ctx.path("control").write_text(control + "\n")
+    append_event(ctx, GLOBAL, "pool_started", ids=ids, flight=flight, control=control)
+
+
+def cmd_start(ctx, args):
+    control = control_of(args)
+    if not control:
+        warn("no control thread: run start from a bb thread, or pass --control NAME")
+        return 2
+    started = []
+
+    def action():
+        fetch_target(ctx)
+        prds = load_prds(ctx)
+        events = read_events(ctx)
+        runtime, pool = fold(events), pool_state(events)
+        states, _ = classify(prds, runtime, shared_paths(ctx), ctx.user, legacy_below(ctx))
+        ids = [n for n in poolable(states) if pool is None or n not in pool["ids"]]
+        flight, due = sorted(in_flight(runtime)), cleanup_due(runtime)
+        if not ids and not flight and not due and pool is None:
+            print("start: nothing is ready and nothing is in flight; no pool started")
+            return 0
+        open_pool(ctx, control, ids, flight, pool)
+        print("pool %s: %s; control thread %s"
+              % ("extended" if pool else "started",
+                 ", ".join("%03d" % n for n in ids) or "nothing new is ready", control))
+        started.append(True)
+        ctx.path("last-tick").touch()
+        return tick(ctx, launcher(ctx), dry=False)
+    rc = locked(ctx, action, busy=1, wait=60)
+    finish_schedule(ctx)
+    if started:
+        for line in brief_screen(ctx):
+            print(line)
+    return rc
+
+
+def cmd_stop(ctx, args):
+    """Without the tick lock: a tick that holds it sees the stop before its next launch. A
+    hard stop is journalled before the journal is read, so a session a tick started in
+    between is in the read and is stopped too."""
+    if not args.hard:
+        if pool_state(read_events(ctx)) is None:
+            print("stop: no pool is running")
+            return 0
+        append_event(ctx, GLOBAL, "pool_stopped")
+        print("pool stopped: nothing more launches; running work lands, then the "
+              "controller stops")
+        return 0
+    append_event(ctx, GLOBAL, "pool_stopped", hard=True)
+    runtime = fold(read_events(ctx))
+    flight = in_flight(runtime)
+    runner, prds, failed = launcher(ctx), load_prds(ctx), []
+    for num, rt in sorted(runtime.items()):
+        if num not in flight and num not in cleanup_due(runtime):
+            continue
+        # one that needs the owner already, or landed and still answering, may run: stop it
+        sessions = [rt["launch"].get("session"), (rt["review"] or {}).get("session")]
+        for session in [s for s in sessions if s]:
+            try:
+                runner.stop(session)
+            except (WaveError, OSError) as exc:
+                warn("%03d: %s" % (num, exc))
+                failed.append(session)
+        if num in flight and not rt["needs_human"]:  # never relaunched, resumed or escalated
+            needs_human(ctx, num, prds.get(num), HARD_STOP)
+    if failed:
+        append_event(ctx, GLOBAL, "note", reason="hard stop: not stopped %s" % ", ".join(failed))
+    if ctx.path("control").exists():
+        ctx.path("control").unlink()
+    ctx.end_schedule = True
+    print("hard stop: %s; worktrees and branches stay for the owner"
+          % ("stopped " + ", ".join("%03d" % n for n in sorted(flight)) if flight
+             else "nothing was running"))
+    ok = finish_schedule(ctx)
+    if failed:  # a repeated `stop --hard` tries them again
+        print("NOT STOPPED: %s - stop them by hand" % ", ".join(failed))
+    return 0 if ok and not failed else 1
 
 
 def cmd_route(ctx, args):
@@ -2507,9 +2869,12 @@ def cmd_route(ctx, args):
 
 
 def cmd_relaunch(ctx, args):
+    control = control_of(args)
+
     def action():
         runner = launcher(ctx)
-        rt = in_flight(fold(read_events(ctx))).get(args.id)
+        events = read_events(ctx)
+        rt = in_flight(fold(events)).get(args.id)
         item = load_prds(ctx).get(args.id)
         if not rt or not item:
             raise WaveError("%03d is not launched and unlanded" % args.id)
@@ -2524,9 +2889,34 @@ def cmd_relaunch(ctx, args):
         if limit_active(wave):
             raise WaveError("usage limit: %s" % ("everything held - release --all"
                             if wave["held_all"] else "until %s" % usage.iso(wave["limit_until"])))
-        if not args.escalate and resume_idle(ctx, runner, args.id, rt["launch"]):
-            return 0
-        relaunch(ctx, runner, args.id, item, rt["launch"], args.escalate)
+        reopen = pool_state(events) is None  # nothing would land it: the command reopens one
+        marker = ctx.path("control")
+        before = marker.read_text() if marker.exists() else None
+        if reopen:
+            if not control:
+                raise WaveError("no pool is running: relaunch from a bb thread, or pass "
+                                "--control NAME, to reopen one for %03d" % args.id)
+            marker.write_text(control + "\n")  # the new session reports to it
+
+        def undo():  # a pool reopens only for a relaunch that happened
+            if reopen and before is None:
+                marker.unlink()
+            elif reopen:
+                marker.write_text(before)
+        try:
+            if args.escalate or not resume_idle(ctx, runner, args.id, rt["launch"]):
+                relaunch(ctx, runner, args.id, item, rt["launch"], args.escalate)
+        except BaseException:
+            undo()
+            raise
+        if reopen:
+            try:
+                open_pool(ctx, control, [], [args.id], None)
+            except (WaveError, OSError) as exc:
+                undo()
+                raise WaveError("%03d relaunched, but no pool reopened: %s; `wave.py start` "
+                                "reopens one" % (args.id, exc))
+            print("pool reopened for %03d; control thread %s" % (args.id, control))
         return 0
     return locked(ctx, action, busy=1)  # asked to act and did not
 
@@ -2549,6 +2939,20 @@ def resume_idle(ctx, runner, num, last):
     return True
 
 
+def deferred_cleanups(ctx, runner, runtime):
+    """Clean up after PRDs that landed while their session was still running, once it ended."""
+    for num, rt in sorted(runtime.items()):
+        if not (rt["launch"] and rt["landed"] and rt["cleanup_due"] and not rt["cleaned"]):
+            continue
+        ev = rt["launch"]
+        if runner.state(ev.get("session", "")) == "running":
+            continue
+        notes = clean_up(ctx, runner, num, ev)
+        append_event(ctx, num, "cleaned", worktree=ev.get("worktree"), reason="; ".join(notes))
+        rt["cleaned"] = True
+        print("cleaned %03d%s" % (num, (" - " + "; ".join(notes)) if notes else ""))
+
+
 def fetch_target(ctx):
     """Mode pr: the shared target is the remote branch; read it fresh."""
     if ctx.mode != "pr":
@@ -2560,18 +2964,38 @@ def fetch_target(ctx):
 
 
 def tick(ctx, runner, dry):
+    """One controller step. From the moment a `stop --hard` is journalled, it spawns,
+    resumes, relaunches and lands nothing, also in the step it is in the middle of."""
+    ctx.guard = not dry
+    try:
+        return tick_steps(ctx, runner, dry)
+    except Halted:
+        print("hard stop: this tick acts no more")
+        return 0
+    finally:
+        ctx.guard = False
+
+
+def tick_steps(ctx, runner, dry):
     fetch_target(ctx)
     prds = load_prds(ctx)
     events = read_events(ctx)
     runtime = fold(events)
     wave = wave_state(events)
     gates = [1]  # review gate steps left in this tick
+    seen, alive = len(events), set()  # alive: in-flight sessions this tick saw running
     # 1. landings, review gates and stalls of launched PRDs
+    if not dry:
+        deferred_cleanups(ctx, runner, runtime)
     for num, rt in sorted(in_flight(runtime).items()):
         ev = rt["launch"]
         if dry:
             continue
+        if hard_stopped_since(ctx, seen):
+            return 0  # `stop --hard` came in during this tick: act no more
         state = runner.state(ev.get("session", ""))
+        if state == "running":
+            alive.add(num)
         tip = rev(ctx, "refs/heads/%s" % ev["branch"]) if ev.get("branch") else None
         if tip:  # the branch's own commits, journalled while they are still told apart
             record_range(ctx, num, ctx.target_ref, tip)
@@ -2584,8 +3008,8 @@ def tick(ctx, runner, dry):
                 continue
         why = []
         if landed(ctx, num, item, launch_ev=ev, why=why) or (why and ctx.local):
-            if state == "running":
-                continue  # the executor is still writing its final answer; next tick
+            if state == "running" and ctx.local:
+                continue  # the executor may still write journal rows; next tick
             why = why + unmatched_rows(ctx, num) if ctx.local else []
             if why:  # the journal is the link: a landing that drops work is not accepted
                 if not rt["needs_human"]:
@@ -2594,6 +3018,12 @@ def tick(ctx, runner, dry):
             # in-flight rows are provisional: those a landed commit replaced go
             trace.supersede_lost(ctx.main, num, [ctx.target_ref], "landed")
             write_inbox(ctx, num, prds[num])
+            if state == "running":  # the executor is still writing its final answer:
+                # the landing counts now, its worktree and session go once it has ended
+                append_event(ctx, num, "landed", session=ev.get("session"), cleanup="deferred")
+                rt["landed"] = True
+                print("landed %03d - cleanup when its session ends" % num)
+                continue
             append_event(ctx, num, "landed", session=ev.get("session"))
             notes = clean_up(ctx, runner, num, ev)
             append_event(ctx, num, "cleaned", worktree=ev.get("worktree"),
@@ -2620,19 +3050,71 @@ def tick(ctx, runner, dry):
                 rt["stalled"] = False
     # 2. after a usage limit: wait for the reset, then one recovery per tick
     if not dry:
+        if hard_stopped_since(ctx, seen):
+            return 0
         events = read_events(ctx)
         runtime, wave = fold(events), wave_state(events)
         if recover_one(ctx, runner, prds, runtime, wave):
             events = read_events(ctx)
             runtime, wave = fold(events), wave_state(events)
-    # 3. launches
+    # 3. launches: members of the owner's pool only, while it runs and has a control thread
+    events = read_events(ctx)
+    pool = pool_state(events)
+    if pool is None:
+        if dry:
+            states, _ = classify(prds, runtime, shared_paths(ctx), ctx.user, legacy_below(ctx))
+            take = poolable(states)
+            print("no pool started; %s" % ("`wave.py start` would take %s"
+                  % ", ".join("%03d" % n for n in take) if take else "nothing is ready for one"))
+        elif getattr(ctx, "scheduled", False) and not worked_on(runtime, alive):
+            # a schedule with no pool to serve: installed by hand, or a removal that failed
+            ctx.end_schedule = True
+        return 0
+    if not dry:
+        drop_unready(ctx, prds, runtime, pool)
+    if not pool["stopped"] and control_thread(ctx):
+        launch_members(ctx, runner, dry, prds, runtime, wave, pool["ids"], alive)
+    elif dry:
+        print("pool %s; no launches" % ("stopped" if pool["stopped"] else "has no control thread"))
+    if not dry:
+        check_pool(ctx, runner, pool, alive)
+    return 0
+
+
+def hard_stopped_since(ctx, seen):
+    """A `stop --hard` journalled after the first `seen` events."""
+    return any(e["event"] == "pool_stopped" and e.get("hard") for e in read_events(ctx)[seen:])
+
+
+def drop_unready(ctx, prds, runtime, pool):
+    """A member that is no longer `ready` (e.g. set back to draft) leaves the pool: setting
+    it ready again needs a new start."""
+    states, _ = classify(prds, runtime, shared_paths(ctx), ctx.user, legacy_below(ctx))
+    left = []
+    for num in sorted(pool["ids"]):
+        status = prds[num]["fm"].get("status") if num in prds else None
+        if num in in_flight(runtime) or (runtime.get(num) or {}).get("landed") \
+                or status == "shipped":
+            continue
+        if num not in prds or states.get(num) == (status or "?"):
+            left.append({"prd": num, "reason": "status %s" % (status or "gone")})
+    if left:
+        append_event(ctx, GLOBAL, "pool_left", left=left)
+        for row in left:
+            pool["ids"].discard(row["prd"])
+            pool["left"][row["prd"]] = row["reason"]
+        print("left the pool: %s" % ", ".join("%03d (%s)" % (r["prd"], r["reason"]) for r in left))
+
+
+def launch_members(ctx, runner, dry, prds, runtime, wave, members, alive=()):
     shared = shared_paths(ctx)
-    running = len([n for n, s in in_flight(runtime).items() if not s["stalled"]])
+    running = len(worked_on(runtime, alive))  # a PRD left to the owner holds no slot
     max_running = int(ctx.cfg.get("max_running", 3))
     min_free = float(ctx.cfg.get("min_free_gb", 15))
     budget = None
     while True:
         _, eligible = classify(prds, runtime, shared, ctx.user, legacy_below(ctx))
+        eligible = [n for n in eligible if n in members]
         if not eligible:
             return 0
         num = eligible[0]
@@ -2658,6 +3140,10 @@ def tick(ctx, runner, dry):
             print("wave: free disk %.1f GB < %s GB; not launching" % (gb, min_free))
             return 0
         item = prds[num]
+        if not dry:  # a stop or detach since this tick began is honoured before a launch
+            now = pool_state(read_events(ctx))
+            if now is None or now["stopped"] or not control_thread(ctx):
+                return 0
         if dry:
             route, _ = resolve(ctx, item["fm"])
             print("would launch %03d %s (%s, %s)"
@@ -2678,6 +3164,108 @@ def tick(ctx, runner, dry):
         running += 1
 
 
+def can_launch(prds, runtime, pool, shared, me="", legacy=0, alive=(), control=True):
+    """Pool members that can still launch: eligible, or blocked only by the touch of a PRD
+    still worked on, or by needs on PRDs that are worked on or can launch themselves.
+    A touch held by a PRD nobody works on (stalled, left to the owner) never frees itself.
+    A stopped pool, or one without a control thread, launches nothing more."""
+    if pool is None or pool["stopped"] or not control:
+        return []
+    states, _ = classify(prds, runtime, shared, me, legacy)
+    work = set(worked_on(runtime, alive))
+    busy = {n: as_list(prds[n]["fm"].get("touch")) if n in prds else []
+            for n in in_flight(runtime)}
+    waiting = [n for n in sorted(pool["ids"]) if n in poolable(states)]
+    can, changed = set(), True
+    while changed:
+        changed = False
+        for num in waiting:
+            if num in can:
+                continue
+            fm = prds[num]["fm"]
+            unmet = [n for n in as_list(fm.get("needs"))
+                     if prds.get(n, {}).get("fm", {}).get("status") != "shipped"]
+            if any(n not in can and n not in work for n in unmet):
+                continue
+            touch = as_list(fm.get("touch"))
+            holders = [o for o, paths in busy.items()
+                       if any(overlaps(a, b, shared) for a in touch for b in paths)]
+            if any(o not in work for o in holders):
+                continue
+            can.add(num)
+            changed = True
+    return sorted(can)
+
+
+def pool_report(prds, runtime, pool, states, control=True):
+    """What became of each member (and of what was in flight at a start), with the reason."""
+    out = {"shipped": [], "needs_human": [], "stalled": [], "held": [], "not_started": []}
+    for num in sorted(pool["ids"] | pool["flight"] | set(pool["left"])):
+        if num in pool["left"] and num not in pool["ids"]:
+            out["not_started"].append({"prd": num, "reason": "left the pool: %s"
+                                       % pool["left"][num]})
+            continue
+        rt = runtime.get(num) or blank_rt()
+        if rt["landed"] or prds.get(num, {}).get("fm", {}).get("status") == "shipped":
+            out["shipped"].append(num)
+        elif rt["launch"] and rt["needs_human"]:
+            out["needs_human"].append({"prd": num, "reason": rt["needs_human"].get("reason", "")})
+        elif rt["launch"] and rt["stalled"]:
+            out["stalled"].append({"prd": num, "reason": rt.get("stall_reason") or "stalled"})
+        elif rt["held"]:
+            out["held"].append({"prd": num, "reason": rt.get("held_reason") or "held"})
+        else:
+            state = states.get(num, "not on the target branch")
+            if pool["stopped"] and state == "eligible":
+                state = "pool stopped"
+            elif not control and state == "eligible":
+                state = "no control thread (detached)"
+            out["not_started"].append({"prd": num, "reason": state})
+    return out
+
+
+def pool_text(report):
+    parts = []
+    if report["shipped"]:
+        parts.append("shipped " + ", ".join("%03d" % n for n in report["shipped"]))
+    for key, label in (("needs_human", "needs human"), ("stalled", "stalled"),
+                       ("held", "held"), ("not_started", "not started")):
+        if report[key]:
+            parts.append("%s %s" % (label, ", ".join("%03d (%s)" % (r["prd"], clip(r["reason"], 80))
+                                                     for r in report[key])))
+    return ("Pool done: %s. The controller has stopped; the next pool starts with "
+            "`wave.py start`." % ("; ".join(parts) or "no PRDs"))
+
+
+def check_pool(ctx, runner, pool, alive=()):
+    """The last action of a tick: end the pool when nothing of it is left to do. A landing
+    whose cleanup waits for its session to end keeps the pool (and its schedule) alive, so
+    no landed PRD's worktree or branch outlives the pool (owner, 2026-12-23)."""
+    prds = load_prds(ctx)  # this tick's landings changed what is shipped
+    runtime = fold(read_events(ctx))
+    if worked_on(runtime, alive) or cleanup_due(runtime):
+        return False
+    shared, control = shared_paths(ctx), bool(control_thread(ctx))
+    if can_launch(prds, runtime, pool, shared, ctx.user, legacy_below(ctx), alive, control):
+        return False
+    states, _ = classify(prds, runtime, shared, ctx.user, legacy_below(ctx))
+    report = pool_report(prds, runtime, pool, states, control)
+    text = pool_text(report)
+    append_event(ctx, GLOBAL, "pool_done", **report)
+    control = control_thread(ctx)
+    if control:
+        try:
+            runner.tell(control, text)
+        except (WaveError, OSError) as exc:
+            warn("pool done, but the control thread was not told: %s" % exc)
+    if ctx.path("control").exists():
+        ctx.path("control").unlink()
+    ctx.end_schedule = True  # removed after the lock is dropped: see remove_schedules
+    if not isinstance(runner, CliLauncher):  # the cli launcher's tell prints it
+        print(text)
+    return True
+
+
 def cmd_status(ctx, args):
     fetch_target(ctx)
     prds = load_prds(ctx)
@@ -2691,6 +3279,15 @@ def cmd_status(ctx, args):
     wave = wave_state(read_events(ctx))
     if control_thread(ctx):
         print("control thread: %s" % control_thread(ctx))
+    events = read_events(ctx)
+    pool = pool_state(events)
+    if pool is not None:
+        print("pool: %s%s" % (", ".join("%03d" % n for n in sorted(pool["ids"])) or "-",
+                              " (stopped)" if pool["stopped"] else ""))
+    elif schedule_left(events):
+        print("schedule: not removed after the pool ended - wave.py schedule remove")
+    for num in cleanup_due(runtime):
+        print("cleanup %03d: %s" % (num, CLEANUP_WAITS))
     budget = budget_state(ctx)
     if budget:
         print(budget_line(budget))
@@ -2848,6 +3445,9 @@ def brief_facts(ctx, new):
             add("running", "run:%d:%s" % (num, ev.get("session")), "RUNNING",
                 "%s - %d min, %s/%s" % (name, (time.time() - at) // 60 if at else 0,
                                         ev.get("model"), ev.get("effort")))
+    for num in cleanup_due(runtime):  # these keep the pool open
+        add("running", "cleanup:%d:%s" % (num, runtime[num]["launch"].get("session")),
+            "CLEANUP", "%s - %s" % ("%03d %s" % (num, title(prds.get(num))), CLEANUP_WAITS))
     for num in sorted(prds):
         state, name = states[num], "%03d %s" % (num, title(prds[num]))
         if state == "eligible":
@@ -2962,7 +3562,7 @@ def write_tick_script(ctx):
     path = ctx.path("schedule", "tick.sh")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/bin/bash\nexport PATH=%s\nunset %s\ncd %s || exit 1\n"
-                    "exec python3 %s tick\n"
+                    "exec python3 %s tick --scheduled\n"
                     % (shlex.quote(os.environ.get("PATH", os.defpath)), " ".join(SESSION_ENV),
                        shlex.quote(str(ctx.main)), shlex.quote(script)), encoding="utf-8")
     return path
@@ -3054,7 +3654,22 @@ class LaunchdSchedule(object):
             return "an unreadable plist"
 
     def installed(self):
-        return str(self.plist) if self.owner() == str(self.ctx.main) else None
+        owner = self.owner()
+        if owner == str(self.ctx.main):
+            return str(self.plist)
+        if owner is None and self.loaded():
+            return "%s (loaded, its plist is gone)" % self.target()
+        return None
+
+    def target(self):
+        return "gui/%d/%s" % (os.getuid(), self.label)
+
+    def loaded(self):
+        """launchd still holds this repository's job with no plist left (a bootout failed
+        after the plist went): it stays removable by its label. Its arguments name this
+        repository's tick script, which tells it from a namesake's job."""
+        rc, out = run(["launchctl", "print", self.target()], self.ctx.main)
+        return rc == 0 and str(self.ctx.path("schedule", "tick.sh")) in out
 
     def launchctl(self, verb):
         return run(["launchctl", verb, "gui/%d" % os.getuid(), str(self.plist)], self.ctx.main)
@@ -3081,8 +3696,15 @@ class LaunchdSchedule(object):
 
     def remove(self):
         if self.installed():
-            self.launchctl("bootout")
-            self.plist.unlink()
+            # the plist first: a bootout stops the job, and with it a tick removing its own
+            # schedule at the end of a pool; without the plist launchd never loads it again
+            if self.plist.is_file():
+                self.plist.unlink()
+            target = self.target()
+            rc, out = run(["launchctl", "bootout", target], self.ctx.main)
+            if rc != 0 and run(["launchctl", "print", target], self.ctx.main)[0] == 0:
+                raise WaveError("launchctl bootout %s failed, the job is still loaded: %s"
+                                % (target, out.strip()[:200]))
 
 
 class CronSchedule(object):
@@ -3159,6 +3781,46 @@ def schedules(ctx):
     return found, broken
 
 
+def install_schedule(ctx, every=None, adapters=None):
+    if adapters is None:
+        adapters, broken = schedules(ctx)
+        if broken:  # a fallback now could end in two schedules
+            raise WaveError("cannot check %s; nothing installed" % "; ".join(broken))
+    if not adapters:
+        raise WaveError("no scheduler found (bb project, launchd or crontab)")
+    configured = (ctx.cfg.get("schedule") or {}).get("every_s", 120)
+    every = int(every if every is not None else configured)
+    if every < 1:
+        raise WaveError("--every must be a positive number of seconds")
+    chosen, script = adapters[0], write_tick_script(ctx)
+    for other in adapters[1:]:
+        try:
+            other.remove()
+        except (WaveError, OSError) as exc:
+            warn("%s: %s" % (other.name, exc))
+    chosen.install(script, every)
+    period = "%d s" % every if chosen.name in ("launchd", "fake") \
+        else "%d min" % math.ceil(every / 60.0)
+    print("schedule: installed with %s, tick every %s" % (chosen.name, period))
+
+
+def remove_schedules(ctx):
+    """Every installed schedule of this repository: (names removed, names not removed)."""
+    adapters, broken = schedules(ctx)
+    for why in broken:
+        warn("cannot check %s" % why)
+    removed, failed = [], [why.split(":")[0] for why in broken]
+    for adapter in adapters:
+        try:
+            if adapter.installed():
+                adapter.remove()
+                removed.append(adapter.name)
+        except (WaveError, OSError) as exc:
+            warn("%s: %s" % (adapter.name, exc))
+            failed.append(adapter.name)
+    return removed, failed
+
+
 def cmd_schedule(ctx, args):
     adapters, broken = schedules(ctx)
     for why in broken:
@@ -3166,22 +3828,7 @@ def cmd_schedule(ctx, args):
     if args.action == "install":
         if broken:  # a fallback now could end in two schedules
             return 2
-        if not adapters:
-            raise WaveError("no scheduler found (bb project, launchd or crontab)")
-        configured = (ctx.cfg.get("schedule") or {}).get("every_s", 120)
-        every = int(args.every if args.every is not None else configured)
-        if every < 1:
-            raise WaveError("--every must be a positive number of seconds")
-        chosen, script = adapters[0], write_tick_script(ctx)
-        for other in adapters[1:]:
-            try:
-                other.remove()
-            except (WaveError, OSError) as exc:
-                warn("%s: %s" % (other.name, exc))
-        chosen.install(script, every)
-        period = "%d s" % every if chosen.name in ("launchd", "fake") \
-            else "%d min" % math.ceil(every / 60.0)
-        print("schedule: installed with %s, tick every %s" % (chosen.name, period))
+        install_schedule(ctx, args.every, adapters)
         return 0
     found = []
     for adapter in adapters:
@@ -3200,6 +3847,8 @@ def cmd_schedule(ctx, args):
         print("schedule: %s; last tick: %s" % (text, last_tick(ctx)))
         return 0
     removed = ", ".join(name for name, _ in found)
+    if not broken and schedule_left(read_events(ctx)):
+        append_event(ctx, GLOBAL, "note", schedule="removed")
     print("schedule: %s" % ("removed from %s" % removed if found else "not installed"))
     return 2 if broken else 0
 
@@ -3211,14 +3860,19 @@ def cmd_hold(ctx, args):
 
 
 def cmd_release(ctx, args):
+    pool = pool_state(read_events(ctx))
     if args.all:
         append_event(ctx, GLOBAL, "released_all")
-        print("released everything")
+        print("released everything%s" % ("" if pool else "; no pool is running, so nothing "
+                                          "launches before `wave.py start`"))
         return 0
     if args.id is None:
         raise WaveError("release needs an id or --all")
     append_event(ctx, args.id, "released")
-    print("released %03d" % args.id)
+    member = pool is not None and args.id in pool["ids"] and not pool["stopped"]
+    print("released %03d%s" % (args.id, "" if member else
+                               "; not in a running pool: it launches with the next "
+                               "`wave.py start`"))
     return 0
 
 
@@ -3240,7 +3894,11 @@ def cmd_detach(ctx, args):
         print("detached: no control thread was recorded")
         return 0
     ctx.path("control").unlink()
-    print("detached: %s is no longer the control thread" % tid)
+    pool = pool_state(read_events(ctx))
+    if pool is not None and not pool["stopped"]:  # attach alone never starts it again
+        append_event(ctx, GLOBAL, "pool_stopped", reason="detach")
+    print("detached: %s is no longer the control thread%s"
+          % (tid, "; the pool is stopped, running work lands" if pool else ""))
     return 0
 
 
@@ -3541,7 +4199,15 @@ def main(argv=None):
     sub.required = True
     p = sub.add_parser("tick")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--scheduled", action="store_true",
+                   help="run by the schedule: with no pool to serve, it removes itself")
     p.set_defaults(func=cmd_tick)
+    p = sub.add_parser("start")
+    p.add_argument("--control", help="the control thread's name outside bb")
+    p.set_defaults(func=cmd_start)
+    p = sub.add_parser("stop")
+    p.add_argument("--hard", action="store_true")
+    p.set_defaults(func=cmd_stop)
     sub.add_parser("status").set_defaults(func=cmd_status)
     p = sub.add_parser("route")
     p.add_argument("id", type=int)
@@ -3551,6 +4217,7 @@ def main(argv=None):
     p.add_argument("--escalate", action="store_true")
     p.add_argument("--accept-prd-changes", action="store_true",
                    help="trace local: the live PRD replaces the launch snapshot")
+    p.add_argument("--control", help="with no pool running: the control thread outside bb")
     p.set_defaults(func=cmd_relaunch)
     p = sub.add_parser("inbox")
     p.add_argument("--new", action="store_true")

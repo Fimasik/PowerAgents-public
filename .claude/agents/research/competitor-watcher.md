@@ -2,6 +2,7 @@
 name: competitor-watcher
 description: Researches ONE competitor from public sources and returns a structured JSON payload with status, user flow, AJTBD job cards, pricing and packaging, positioning, third-party Anxiety/Habit signals, and at least three weaknesses. Use for the per-competitor fan-out of a /watch run. Writes no documents.
 model: sonnet
+effort: medium
 permissionMode: plan
 tools: Read, Glob, Grep, WebSearch, WebFetch
 disallowedTools: Write, Edit, Bash

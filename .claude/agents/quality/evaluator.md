@@ -2,6 +2,7 @@
 name: evaluator
 description: Fresh-context evaluator for completion claims and product analyses (generator-evaluator pattern). Verifies work against its spec with evidence - delivery lens for code (build/tests/diff-vs-spec/blast radius), discovery lens for research, PRDs, and hypotheses (completeness, counter-evidence, falsifiability). Use before finalizing any significant deliverable.
 model: fable
+effort: high
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 color: orange
 skills:

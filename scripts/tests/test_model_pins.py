@@ -44,7 +44,7 @@ class ModelPins(unittest.TestCase):
     def test_family_names_and_the_price_table_pass(self):
         self.write("tools/pa/routing.json", '{"S": {"model": "sonnet"}}')
         self.write("tools/pa/prices.json", '{"models": {"claude-opus-5-6": {}}}')
-        self.write(".claude/agents/x/a.md", "---\nname: a\nmodel: fable\n---\n")
+        self.write(".claude/agents/x/a.md", "---\nname: a\nmodel: fable\neffort: high\n---\n")
         proc = self.validate()
         self.assertEqual(proc.returncode, 0, proc.stdout)
 

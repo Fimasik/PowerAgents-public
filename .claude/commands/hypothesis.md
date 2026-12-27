@@ -32,6 +32,7 @@ status summary + a one-line usage per subcommand, STOP.
    Agent:
      subagent_type: general-purpose
      model: sonnet
+     effort: medium
      prompt: |
        Before anything else: invoke Skill(research-methodology),
        Skill(ajtbd-methodology) and Skill(doc-templates), then Read the

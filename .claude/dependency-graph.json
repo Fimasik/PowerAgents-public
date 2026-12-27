@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-22T15:11:30.355089",
+  "timestamp": "2026-12-27T10:23:44.703389",
   "artifacts": {
     "commands/create-prd": {
       "type": "command",
@@ -458,7 +458,7 @@
       "target": "agents/quality/evaluator",
       "type": "agent",
       "pattern": "subagent_type: X",
-      "line": 108,
+      "line": 109,
       "documentation": false
     },
     {
@@ -466,7 +466,7 @@
       "target": "commands/hypothesis",
       "type": "command",
       "pattern": "/command-name",
-      "line": 165,
+      "line": 166,
       "documentation": true
     },
     {
@@ -474,7 +474,7 @@
       "target": "commands/ship",
       "type": "command",
       "pattern": "/command-name",
-      "line": 165,
+      "line": 166,
       "documentation": true
     },
     {
@@ -530,7 +530,7 @@
       "target": "commands/landing-page",
       "type": "command",
       "pattern": "/command-name",
-      "line": 138,
+      "line": 139,
       "documentation": true
     },
     {
@@ -538,7 +538,7 @@
       "target": "commands/research-segment",
       "type": "command",
       "pattern": "/command-name",
-      "line": 139,
+      "line": 140,
       "documentation": true
     },
     {
@@ -546,7 +546,7 @@
       "target": "commands/pizdej",
       "type": "command",
       "pattern": "/command-name",
-      "line": 140,
+      "line": 141,
       "documentation": true
     },
     {
@@ -554,7 +554,7 @@
       "target": "commands/generate-ads",
       "type": "command",
       "pattern": "/command-name",
-      "line": 141,
+      "line": 142,
       "documentation": true
     },
     {
@@ -562,7 +562,7 @@
       "target": "commands/create-prd",
       "type": "command",
       "pattern": "/command-name",
-      "line": 153,
+      "line": 154,
       "documentation": true
     },
     {
@@ -570,7 +570,7 @@
       "target": "commands/generate-ads",
       "type": "command",
       "pattern": "/command-name",
-      "line": 135,
+      "line": 136,
       "documentation": true
     },
     {
@@ -578,7 +578,7 @@
       "target": "commands/hypothesis",
       "type": "command",
       "pattern": "/command-name",
-      "line": 139,
+      "line": 140,
       "documentation": true
     },
     {
@@ -586,7 +586,7 @@
       "target": "commands/learn",
       "type": "command",
       "pattern": "/command-name",
-      "line": 141,
+      "line": 142,
       "documentation": true
     },
     {
@@ -634,7 +634,7 @@
       "target": "agents/quality/evaluator",
       "type": "agent",
       "pattern": "subagent_type: X",
-      "line": 54,
+      "line": 55,
       "documentation": false
     },
     {
@@ -642,7 +642,7 @@
       "target": "commands/hypothesis",
       "type": "command",
       "pattern": "/command-name",
-      "line": 132,
+      "line": 133,
       "documentation": true
     },
     {
@@ -650,7 +650,7 @@
       "target": "commands/segment",
       "type": "command",
       "pattern": "/command-name",
-      "line": 138,
+      "line": 139,
       "documentation": true
     },
     {

@@ -45,7 +45,10 @@ class SafetyCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.allow = self.tmp / "allow.json"
-        self.env = mock.patch.dict(os.environ, {"PA_APPROVED_CHECKS": str(self.allow)})
+        # R3 reads the gate's own HOME and TMPDIR: pin plain values, whatever the account
+        self.env = mock.patch.dict(os.environ, {"PA_APPROVED_CHECKS": str(self.allow),
+                                                "HOME": "/tmp/pa-gate-home",
+                                                "TMPDIR": "/tmp/pa-gate-tmp"})
         self.env.start()
 
     def tearDown(self):
@@ -1030,6 +1033,184 @@ class ApproveCheck(SafetyCase):
         self.assertNotIn("sudo true", out)
         self.assertTrue(prd.is_approved("git push", "."))
         self.assertFalse(prd.is_approved("sudo true", "."))
+
+
+class TrustRule(SafetyCase):
+    """PRD-058: a check that may set a variable out of the gate's sight trusts no name."""
+
+    def test_dynamic_setters_drop_trust_in_names(self):
+        self.assertBlocked(
+            'd=$(mktemp -d); command eval "d=/opt/data"; rm -rf "$d"',
+            'd=$(mktemp -d); ! eval d=/opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); builtin eval "d=/opt/data"; rm -rf "$d"',
+            'd=$(mktemp -d); time eval "d=/opt/data"; rm -rf "$d"',
+            'd=$(mktemp -d); eval \'eval d=/opt/data\'; rm -rf "$d"',
+            'd=$(mktemp -d); eval "$CMD"; rm -rf "$d"',
+            'd=$(mktemp -d); trap "d=/opt/data" DEBUG; rm -rf "$d"',
+            'd=$(mktemp -d); command trap "d=/opt/data" DEBUG; rm -rf "$d"',
+            'd=$(mktemp -d); trap -- \'d=/opt/data\' DEBUG; rm -rf "$d"',
+            'd=$(mktemp -d); trap \'command eval d=/opt/data\' DEBUG; rm -rf "$d"',
+            'd=$(mktemp -d); . ./env.sh; rm -rf "$d"',
+            'd=$(mktemp -d); source env.sh; rm -rf "$d"',
+            'd=$(mktemp -d); if eval "d=/opt/data"; then rm -rf "$d"; fi')
+
+    def test_glued_options_drop_trust_in_names(self):
+        self.assertBlocked(
+            'd=$(mktemp -d); printf -vd /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); printf \'-vd\' /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); printf -v d /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); read -rad <<< /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); read -ad <<< /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); read -ra d <<< /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); while read -rad; do :; done <<< /opt/data; rm -rf "$d"')
+
+    def test_untrusted_expansion_in_shell_heredoc_is_refused(self):
+        self.assertBlocked(
+            'x="; rm -rf /opt/data"; bash <<EOF\necho $x\nEOF',
+            'x="; rm -rf /opt/data"; bash <<EOF\necho ${x}\nEOF',
+            'x="$TMPDIR/a; rm -rf /opt/data"; bash <<EOF\nmkdir -p $x\nEOF',
+            'bash <<EOF\necho $CI_CMD\nEOF',
+            'bash <<EOF\necho $1\nEOF',
+            'bash <<EOF\necho ${x:-; rm -rf /opt/data}\nEOF',
+            'bash <<EOF\necho $(cat cmds.txt)\nEOF',
+            'bash <<EOF\necho `cat cmds.txt`\nEOF')
+
+    def test_env_assignment_spellings_stay_blocked(self):
+        self.assertBlocked(
+            'export d=$(mktemp -d); env "d=/opt/data" bash -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); env d"=/opt/data" bash -c \'rm -rf "$d"\'',
+            "export d=$(mktemp -d); env d\\=/opt/data bash -c 'rm -rf $d/x'",
+            'export d=$(mktemp -d); env X=1 "d=/opt/data" sh <<\'E\'\nrm -rf $d/x\nE')
+
+    def test_unseen_setters_also_cover_pwd_home_and_eval_dashdash(self):
+        """Review follow-ups: the flag also drops $PWD, $HOME and $TMPDIR, a nested shell's
+        own assignment counts, and eval -- is read like bash reads it."""
+        self.assertBlocked(
+            'printf -vPWD /opt/data; rm -rf "$PWD/x"',
+            'command eval "PWD=/opt/data"; rm -rf "$PWD/x"',
+            'bash -c \'PWD=/opt/data; rm -rf "$PWD/x"\'',
+            'command eval \'HOME="; rm -rf /opt/data"\'; bash <<EOF\necho $HOME\nEOF',
+            'printf -vHOME "; rm -rf /opt/data"; bash <<EOF\necho $HOME\nEOF',
+            'bash -c \'HOME="; rm -rf /opt/data"; bash <<EOF\necho $HOME\nEOF\'',
+            'd=$(mktemp -d); eval -- "d=/opt/data"; rm -rf "$d"',
+            "eval -- 'rm -rf /opt/data'",
+            "eval -x 'echo hi'")
+        self.assertAllowed("eval -- 'echo hi'", 'rm -rf "$PWD/x"',
+                           'bash -c \'rm -rf "$PWD/x"\'')
+
+    def test_assignment_inside_a_substitution_drops_trust(self):
+        """Review round 1, item 1-2: a name assigned at any depth is never trusted."""
+        self.assertBlocked(
+            'd=$(mktemp -d); x=$(d=/opt/data; rm -rf "$d")',
+            'd=$(mktemp -d); cat <(d=/opt/data; rm -rf "$d")',
+            'd=$(mktemp -d); x=$(for d in /opt/data; do rm -rf "$d"; done)',
+            'x=$(PWD=/opt/data; rm -rf "$PWD/x")',
+            'd=$(mktemp -d); x=`d=/opt/data; rm -rf "$d"`',
+            'd=$(mktemp -d); x=$(export d=/opt/data; rm -rf "$d")',
+            'd=$(mktemp -d); cat <<EOF\n$(d=/opt/data; rm -rf "$d")\nEOF',
+            'bash -c \'x=$(PWD=/opt/data; rm -rf "$PWD/x")\'')
+        self.assertAllowed('d=$(mktemp -d); x=$(ls "$d"); rm -rf "$d"')
+
+    def test_printf_with_an_unreadable_first_argument_drops_trust(self):
+        """Review round 1, item 3."""
+        self.assertBlocked(
+            'd=$(mktemp -d); o=-vd; printf $o /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); printf {-v,d} /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); f() { printf "$@"; }; f -v d /opt/data; rm -rf "$d"',
+            'd=$(mktemp -d); trap \'printf ${o:--vd} /opt/data\' DEBUG; rm -rf "$d"')
+        self.assertAllowed("printf '%s\\n' -v", 'd=$(mktemp -d); printf "%s" x; rm -rf "$d"')
+
+    def test_shell_heredoc_home_pwd_tmpdir_need_plain_values(self):
+        """Review round 1, item 4: the real value is pasted, so it must be plain too."""
+        row = 'bash <<EOF\nrm -rf $PWD/build\nEOF'
+        self.assertAllowed(row)
+        self.assertBlocked(row, root="/opt/R&D/repo")
+        for name in ("HOME", "TMPDIR"):
+            with mock.patch.dict(os.environ, {name: "/x;rm -rf /opt/data"}):
+                self.assertBlocked('bash <<EOF\necho $%s\nEOF' % name)
+        with mock.patch.dict(os.environ, {"TMPDIR": "/private/tmp/pa"}):
+            self.assertAllowed('bash <<EOF\necho $TMPDIR\nEOF')
+
+    def test_trap_keeping_the_exit_code_stays_allowed(self):
+        """Review round 1, item 5(a): readable trap or eval text drops only its own names."""
+        self.assertAllowed(
+            'd=$(mktemp -d); trap \'rc=$?; rm -rf "$d"\' EXIT; touch $d/x',
+            'd=$(mktemp -d); trap \'status=$?; rm -rf "$d"; exit $status\' EXIT; touch $d/x',
+            'eval ""')
+        self.assertBlocked('d=$(mktemp -d); trap \'rc=$?; d=/opt/data\' EXIT; rm -rf "$d"')
+
+    def test_other_unseen_setters_drop_trust_or_block(self):
+        """Review round 1, item 6."""
+        self.assertBlocked(
+            'export d=$(mktemp -d); BASH_ENV=./x.sh bash -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); env BASH_ENV=./x.sh bash -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); export ENV=./x.sh; sh -i -c \'rm -rf "$d"\'',
+            'ENV=./x.sh sh -i -c "echo hi"',
+            'mktemp() { echo /opt/data; }; d=$(mktemp -d); rm -rf "$d"',
+            'export d=$(mktemp -d); sh -c \'alias t=read; rm -rf "$d"\'',
+            'export d=$(mktemp -d); bash -i -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); bash -lc \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); bash --rcfile x.sh -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); bash --login -c \'rm -rf "$d"\'')
+        self.assertAllowed('f() { echo hi; }; f', 'export d=$(mktemp -d); bash -c \'rm -rf "$d"\'')
+
+    def test_security_review_followups_of_round_1(self):
+        """IFS in readable eval or trap text, a function behind a keyword, ZDOTDIR."""
+        self.assertBlocked(
+            "d=$(mktemp -d); trap 'IFS=p' DEBUG; rm -rf $d",
+            "d=$(mktemp -d); command eval 'IFS=p'; rm -rf $d",
+            "d=$(mktemp -d); builtin eval 'IFS=p'; rm -rf $d",
+            '{ mktemp() { echo /opt/data; }; }; d=$(mktemp -d); rm -rf "$d"',
+            'if true; then mktemp() { echo /opt/data; }; fi; d=$(mktemp -d); rm -rf "$d"',
+            'for i in 1; do mktemp() { echo /opt/data; }; done; d=$(mktemp -d); rm -rf "$d"',
+            'if false; then :; else mktemp() { echo /opt/data; }; fi; d=$(mktemp -d); rm -rf "$d"',
+            'export d=$(mktemp -d); ZDOTDIR=. zsh -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); env ZDOTDIR=. zsh -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); export ZDOTDIR=.; zsh -c \'rm -rf "$d"\'')
+        self.assertAllowed('{ f() { echo hi; }; }; f')
+
+    def test_security_review_followups_of_round_1b(self):
+        """HOME before zsh, IFS before a substitution, a zsh function with several names."""
+        self.assertBlocked(
+            'export d=$(mktemp -d); HOME=. zsh -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); env HOME=. zsh -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); export HOME=.; zsh -c \'rm -rf "$d"\'',
+            'IFS=t; rm -rf $(mktemp -d)',
+            "trap 'IFS=t' DEBUG; rm -rf $(mktemp -d)",
+            "command eval 'IFS=t'; rm -rf $(mktemp -d)",
+            "bash -c 'IFS=t; rm -rf $(mktemp -d)'",
+            'zsh -c \'f mktemp() { echo /opt/data; }; rm -rf "$(mktemp -d)"\'')
+        self.assertAllowed('rm -rf $(mktemp -d)', 'export d=$(mktemp -d); zsh -c \'rm -rf "$d"\'')
+
+    def test_review_round_2_false_blocks_stay_allowed(self):
+        """ENV only matters to an interactive shell; printf text that starts with plain
+        text is not an option."""
+        self.assertAllowed('ENV=test python3 -m unittest', 'export ENV=dev',
+                           'n=1; printf "n=$n\\n"', 'printf "${GREEN}ok${NC}\\n"',
+                           'd=$(mktemp -d); printf "n=$n\\n"; rm -rf "$d"',
+                           'd=$(mktemp -d); printf -- "$fmt"; rm -rf "$d"')
+        self.assertBlocked('d=$(mktemp -d); printf "$fmt" x; rm -rf "$d"',
+                           'd=$(mktemp -d); printf "-v$x" y; rm -rf "$d"')
+
+    def test_trust_rule_allowed_rows_stay_allowed(self):
+        self.assertAllowed(
+            'd=$(mktemp -d); rm -rf "$d"',
+            'd=$(mktemp -d); trap \'rm -rf "$d"\' EXIT; touch $d/x',
+            "d=build; eval 'rm -rf $d/'",
+            'eval "echo hi"',
+            'trap "echo done" EXIT; echo x > $TMPDIR/pa-x',
+            'd=$(mktemp -d); printf "%s\\n" a > $d/f; rm -rf "$d"',
+            'd=$(mktemp -d); grep -q read README.md; rm -rf "$d"',
+            'while read -r f; do echo "$f"; done < list.txt',
+            'd=$(mktemp -d); bash <<EOF\necho $d\nEOF',
+            'export d=$(mktemp -d); bash <<EOF\nrm -rf $d/x\nEOF',
+            "bash <<'EOF'\necho $x\nEOF",
+            'bash <<EOF\necho \\$x\nEOF',
+            'bash <<EOF\necho "$HOME" > $TMPDIR/pa-x\nEOF',
+            'cat <<EOF\n$x\nEOF',
+            'export d=$(mktemp -d); bash -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); env X=1 bash -c \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); env "X=1" bash -c \'rm -rf "$d"\'')
 
 
 if __name__ == "__main__":

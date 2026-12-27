@@ -6,6 +6,7 @@ description: |
   infeasible steps, and cross-task dependency issues.
   Used by /create-prd (Phase 1.4) to validate a PRD before it is queued; not by /ship.
 model: sonnet
+effort: medium
 color: yellow
 tools: Read, Glob, Grep
 disallowedTools: Write, Edit

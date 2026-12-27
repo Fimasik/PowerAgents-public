@@ -72,6 +72,8 @@ print(json.dumps({"type": "result", "is_error": bad,
 
 
 class OpsCase(WaveCase):
+    auto_pool = False  # a subclass that ticks the old way sets it
+
     def setUp(self):
         super().setUp()
         base = Path(self.tmp.name).resolve()
@@ -126,6 +128,8 @@ class OpsCase(WaveCase):
 
 
 class Brief(OpsCase):
+    auto_pool = True
+
     def mixed(self):
         """Ten PRDs: running, stalled, eligible, blocked, held, landed."""
         for num in range(30, 33):
@@ -192,6 +196,8 @@ class Brief(OpsCase):
 
 
 class Cron(OpsCase):
+    auto_pool = True
+
     ENV = {"PA_SCHEDULE_ADAPTER": "cron"}
     OTHER = "0 4 * * * /usr/local/bin/backup\n"
 
@@ -276,6 +282,8 @@ class BbAutomation(OpsCase):
 
 
 class Control(OpsCase):
+    auto_pool = True
+
     def test_attach_says_what_it_did_and_detach_removes_the_marker(self):
         out = self.ok("attach", env={"BB_THREAD_ID": "thr_ctl"})
         self.assertEqual(len(out.splitlines()), 1)
@@ -300,6 +308,8 @@ class Control(OpsCase):
 
 
 class CliLauncher(OpsCase):
+    auto_pool = True
+
     def setUp(self):
         super().setUp()
         warnings.simplefilter("ignore", ResourceWarning)  # detached processes, on purpose

@@ -72,6 +72,8 @@ No reviewer agents, no `/code-review`, no advisor (class X PRDs excepted), no we
 
 ## 8. Closure
 
+Artifact names: every file you write under the `cleanup.keep_dirs` (default `product/{review,sessions,runbooks,plans,think,UAT,ai_tasks}`) is named `<YYYY-MM-DD>_PRD-NNN_<what>.<ext>` (NNN in 3 digits), or lies in a folder so named. A command that names its report by a slug (`/pizdej`'s `YYYY-MM-DD_[slug]-pizdej.md`) gets `PRD-NNN_<what>` as the slug. Before the final commit run `python3 tools/pa/cleanup.py names --prd N` and rename until it exits 0.
+
 Append to the PRD:
 
 - `## Closure` — ≤ 8 lines: what is done and what proved it (check ids, test counts); what is not done; deviations from the PRD; manual steps (≤ 4).
@@ -106,6 +108,8 @@ Rebase first, in every branch:
 **`review`** (medium and high risk, mode `ff`) — stop with the branch rebased, checks green, status `review` and the final commit made. The wave controller runs the mechanical gate and an evaluator session, then sets `shipped` and lands; its findings arrive in this session as a fix round (step 8).
 
 **`pr`** (mode `pr`, any risk) — `git push -u origin <your branch>`, then `python3 tools/pa/forge.py open-pr --prd <prd> --base <target>` (title ends with `(PRD-N)`, body = your Closure; `public`: neither); stop at status `review`. Never merge the pull request: the controller merges it after CI (and, for medium and high risk, the reviewer's PROCEED). Findings or red CI arrive as a fix round: fix, push again (never forced), stop at `review`.
+
+After landing or stopping at `review`: `python3 tools/pa/cleanup.py builds` in the worktree removes your build output (`cleanup.build_paths`).
 
 Never push outside `pr`. Do not remove the worktree or the branch — cleanup belongs to the controller or the push-time hook.
 

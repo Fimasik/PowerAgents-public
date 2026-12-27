@@ -36,7 +36,8 @@ answer "ok" to all:
 1. Check commands — `build`, `test`, `lint` from `checks` (the file each came from in brackets;
    empty when nothing was found).
 2. Landing — `ff` into `default_branch` (default) or `pr`.
-3. Scheduled controller — now (`wave.py schedule install`) or later (default: later).
+3. Schedule period — `schedule.every_s` (default 120 s). Nothing is scheduled now: the owner's
+   first `/wave start` installs the schedule together with its pool.
 4. Launcher — `bb` (default) or `cli`.
 5. Trace mode — only when `config_exists` is false: `local` (default: no framework file or PRD
    reaches git; PRDs stay in the main checkout) or `visible` (PRDs and tools tracked; say so when
@@ -79,7 +80,8 @@ Write the answers to a JSON file in the scratchpad (`{"checks": {...}, "landing"
 
 ## 5. Finish
 
-If the owner chose the scheduled controller now: `python3 tools/pa/wave.py schedule install`.
+Never install a schedule here: a schedule without a pool launches nothing, and the first
+`/wave start` installs one with its pool.
 
 Final output, at most 6 lines: what was written (from apply's output), what the owner still
 has to do (commit the new files — `visible` only: in `local` they are excluded, nothing to

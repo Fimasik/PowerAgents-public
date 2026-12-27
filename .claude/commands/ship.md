@@ -49,7 +49,7 @@ No worktree or branch is created yet — everything before GATE 1 is read-only, 
 
 Load the `prd-execution` skill and run its steps 1–2 (read; `prd.py lint` + `verify --red`), inline in this session. Write nothing yet: dated notes that step 2 or the fallback below would add are collected, shown at GATE 1 and written into the PRD as the first act of Phase 2.
 
-**Old-format PRD** (no `touch` list, no Context section, or no checks JSON block): dispatch ONE `Explore` agent (`model: sonnet`) for the files to touch, existing patterns to reuse and the PRD references that do not resolve — returned as a compact list; it becomes a dated note `[YYYY-MM-DD: touch / context from Explore]`. Its checks are its `Verify with` / Verification Manifest rows, run one by one (the skill's old-format fallback). This is not a stop.
+**Old-format PRD** (no `touch` list, no Context section, or no checks JSON block): dispatch ONE `Explore` agent (`model: sonnet`, `effort: low`) for the files to touch, existing patterns to reuse and the PRD references that do not resolve — returned as a compact list; it becomes a dated note `[YYYY-MM-DD: touch / context from Explore]`. Its checks are its `Verify with` / Verification Manifest rows, run one by one (the skill's old-format fallback). This is not a stop.
 
 ### GATE 1: Plan Approval (BLOCKING)
 
@@ -96,7 +96,7 @@ Options: `Enter` → commit; `fix [what]` → fix + re-evaluate (continue the sa
 
 1. **Diagnose** (read-only): `feature-dev:code-explorer` — trace the actual error path, root cause with evidence, minimal fix approach. No assumptions.
 2. **GATE 1**: bug / root cause / affected files / proposed fix → approve.
-3. **Branch / Worktree Setup** → **Fix**: `general-purpose` (`model: sonnet`) with `dev-workflow` (`references/systematic-debugging.md`): root cause not symptoms, minimal scope, then build+tests.
+3. **Branch / Worktree Setup** → **Fix**: `general-purpose` (`model: sonnet`, `effort: medium`) with `dev-workflow` (`references/systematic-debugging.md`): root cause not symptoms, minimal scope, then build+tests.
 4. **Mechanical Loop** → **Quality** with `--quick` (code-review low + evaluator).
 
 ## BATCH FIX Mode
@@ -104,10 +104,10 @@ Options: `Enter` → commit; `fix [what]` → fix + re-evaluate (continue the sa
 1. Parse bug list; per-bug quick diagnosis (`feature-dev:code-explorer`, parallel).
 2. Group by file overlap: no overlap → parallel; conflicts → `isolation: "worktree"`.
 3. **GATE 1**: table (bug / files / execution group) → approve → Branch / Worktree Setup.
-4. Dispatch ALL non-conflicting fixes in a SINGLE message — `general-purpose` (`model: sonnet`) + `dev-workflow` (`references/systematic-debugging.md`), one per bug. Conflicting bugs with `isolation: "worktree"`, then merge the branches one at a time and resolve conflicts in the merging session.
+4. Dispatch ALL non-conflicting fixes in a SINGLE message — `general-purpose` (`model: sonnet`, `effort: medium`) + `dev-workflow` (`references/systematic-debugging.md`), one per bug. Conflicting bugs with `isolation: "worktree"`, then merge the branches one at a time and resolve conflicts in the merging session.
 5. Mechanical Loop → Quality (one combined evaluator pass).
 
-**Mechanical Loop (fix modes; binary, no scores):** build / test / lint — the `checks` commands in `.poweragents/config.json` if present, else the project's own. Fix inline when trivial, `general-purpose` (`model: sonnet`) otherwise; max 5 rounds. Still failing after 5 → **STOP and report the errors to the user**; do not enter Quality.
+**Mechanical Loop (fix modes; binary, no scores):** build / test / lint — the `checks` commands in `.poweragents/config.json` if present, else the project's own. Fix inline when trivial, `general-purpose` (`model: sonnet`, `effort: medium`) otherwise; max 5 rounds. Still failing after 5 → **STOP and report the errors to the user**; do not enter Quality.
 
 ## Branch / Worktree Setup (after GATE 1, before any modification)
 
@@ -128,10 +128,10 @@ Worktree session: skip all of this except `ORIGINAL_BRANCH` = the branch `/merge
 
 1. FEATURE: `prd-execution` step 8 — `## Closure` (+ `## Questions for the owner` if needed), status stays `building`. Then `git add [explicit file list]` — NEVER `git add -A` / `git add .`
 2. `Skill(commit-commands:commit)` for the conventional message; FEATURE subjects end with the output of `python3 tools/pa/trace.py tag N` — `(PRD-N)`, or nothing when the project is `public`.
-3. **Worktree session** → commit on current branch; FEATURE: set `shipped` (below; gitignored PRD: give the user its command to run after `/merge`); tell user to run `/merge`. Done.
+3. **Worktree session** → commit on current branch; FEATURE: set `shipped` (below; gitignored PRD: give the user its command to run after `/merge`); run `python3 "$MAIN_REPO"/tools/pa/cleanup.py builds` in it (your build output); tell user to run `/merge`. Done.
    **Set `shipped`** (FEATURE, last commit before the merge): `python3 tools/pa/prd.py status "$PRD" shipped && git commit -m "docs(prd): ship$TAG" -- "$PRD"`. A shipped PRD is frozen, so a merge refused after it is reported "not landed — the branch carries `shipped` and lands by `merge --ff-only` alone".
    **Ignored PRD** (`git check-ignore -q`; instead of the line above, in every path): set `shipped` only after the merge succeeded, with no commit — `python3 tools/pa/prd.py status "$MAIN_REPO/<prd>" shipped`. A refused merge leaves it at `building`.
-4. **`--no-worktree` branch** → set `shipped` (step 3; an ignored PRD after the merge), then `git switch "$ORIGINAL_BRANCH" && git merge --ff-only "$SHIP_BRANCH"` and `trace.py record` as below. **/ship-created worktree** → rebase, set `shipped`, merge:
+4. **`--no-worktree` branch** → set `shipped` (step 3; an ignored PRD after the merge), then `git switch "$ORIGINAL_BRANCH" && git merge --ff-only "$SHIP_BRANCH"`, `trace.py record` as below and `python3 "$MAIN_REPO"/tools/pa/cleanup.py builds`. **/ship-created worktree** → rebase, set `shipped`, merge:
 
 ```bash
 cd "$WORKTREE_PATH" && git rebase "$ORIGINAL_BRANCH"
@@ -142,6 +142,7 @@ cd "$MAIN_REPO" && git merge --ff-only "$SHIP_BRANCH"
 # if target moved: re-rebase in worktree, retry ff-only once
 # FEATURE, ignored PRD: set `shipped` here, after the merge succeeded (step 3)
 python3 "$MAIN_REPO/tools/pa/trace.py" record --prd N --range "$BEFORE..HEAD" --src ship --landed   # FEATURE
+python3 "$MAIN_REPO"/tools/pa/cleanup.py builds --worktree "$WORKTREE_PATH"   # your build output (cleanup.build_paths)
 ```
 
 **NEVER use the two-argument `git rebase A B` form from the main repo** — it checks out B, collides with the active worktree, and corrupts worktree tracking. **DO NOT remove the worktree or branch here.** Cleanup happens at PUSH time with the manual procedure in the `using-git-worktrees` skill → "Safe Cleanup Procedure" (the default): copy untracked artifacts (`product/{review,sessions,runbooks,plans,think,UAT,ai_tasks}`) to the main repo, then `git worktree remove` (blocks on modified tracked files) and delete the merged branch. Optional: the same steps as a push-time hook, installed from `scripts/hooks/`. `git worktree remove` silently deletes untracked files in gitignored paths — this caused real data loss; never `rm -rf`, never skip the artifact copy.

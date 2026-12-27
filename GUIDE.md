@@ -136,7 +136,7 @@ detected default, so you can answer "ok":
 
 1. the commands that build, test and lint the project;
 2. how finished work lands: `ff` (fast-forward into your default branch) or `pr` (pull request);
-3. whether to install the scheduled controller now or later;
+3. how often the controller ticks once you start a pool (nothing is scheduled before that);
 4. the launcher: `bb` or `cli`;
 5. the trace mode: `local` or `visible`, and whether the project is `public` (section 9).
 
@@ -198,6 +198,7 @@ In `visible` mode, commit the new files. In `local` mode there is nothing to com
 | `usage.py` | spend per time window, session, PRD and command |
 | `trace.py` | trace modes and the journal that links PRDs to commits |
 | `forge.py` | opens, checks and merges pull requests for the `pr` mode |
+| `cleanup.py` | removes a worktree's build output, saves its kept artifacts and removes orphaned Xcode DerivedData; the push hook asks it before it takes a PRD branch |
 | `replay.py` | runs a shipped PRD again to compare models; a framework benchmark |
 | `profiles/` | permission profiles for executor and reviewer sessions (section 11) |
 | `templates/` | the first prompt of an executor session and of a reviewer session |
@@ -527,12 +528,15 @@ Prices come from `tools/pa/prices.json`, which is dated: treat the sums as estim
 
 ## 12. Parallel runs with /wave
 
-`/wave` runs your PRD queue: it starts a session in its own worktree for every PRD that is ready,
-notices when one has landed, cleans up after it and collects its summary. The controller is a
-script, so watching the queue costs no tokens.
+`/wave` runs your PRD queue: it starts a session in its own worktree for each PRD of a pool you
+started, notices when one has landed, cleans up after it and collects its summary. The controller
+is a script, so watching the queue costs no tokens.
 
-A PRD starts when its status is `ready` on the target branch, the PRDs it `needs` are shipped, no
-running PRD touches the same files, and fewer than `max_running` sessions are running.
+Nothing starts by itself. `/wave start` takes the PRDs that are `ready` at that moment: that set is
+the **pool**. A member starts when the PRDs it `needs` are shipped, no running PRD touches the same
+files, and fewer than `max_running` sessions are running. A PRD made ready later waits for your
+next `/wave start`. When nothing of the pool is left to do, the controller sends one "pool done"
+message naming each PRD and why, removes the schedule and waits.
 
 ### Everyday commands
 
@@ -542,10 +546,13 @@ running PRD touches the same files, and fewer than `max_running` sessions are ru
 4. Read what finished: `python3 tools/pa/wave.py inbox --new`.
 5. Keep a PRD from starting: `/wave hold 7`. Allow it again: `/wave release 7`.
 6. Retry a stopped one: `/wave relaunch 7`.
-7. Stop: `/wave stop`.
+7. Stop: `/wave stop` (running work still lands), or `/wave stop --hard` (stops every session).
 
-A hold does not stop a session that is already running. `/wave stop` removes the schedule;
-running sessions go on, but nothing new is launched or landed until you start again.
+A hold does not stop a session that is already running. `/wave stop` launches nothing more and
+lets the running sessions land; then the pool ends. `/wave stop --hard` stops every running
+session, marks those PRDs NEEDS HUMAN, removes the schedule, and leaves worktrees and branches.
+After a pool has ended, `/wave relaunch 7` from the control thread reopens a pool for PRD 7;
+`/wave release 7` only allows it again, and it launches with your next `/wave start`.
 
 If you are already building a PRD by hand, hold it before the first start.
 
@@ -553,20 +560,23 @@ If you are already building a PRD by hand, hold it before the first start.
 
 With `"launcher": "bb"`, open a thread in the repository and type `/wave start`. That thread
 becomes the **control thread**: each new session is its child thread and reports its final answer
-there. Use it for the queue only, because its context is re-read at every report; write PRDs and
-review code elsewhere.
+there. Telling a session "you are the control thread" means the same as `/wave start`. Use it for
+the queue only, because its context is re-read at every report; write PRDs and review code
+elsewhere.
 
 ### Without bb
 
 Set `"launcher": "cli"`. Sessions become detached `claude -p` processes.
 
-- Type `/wave start` in any Claude Code session in the repository. There is no control thread.
+- Type `/wave start --control NAME` in a Claude Code session in the repository. NAME stands for the
+  control thread; "pool done" goes to `inbox/pool.md` in the run state.
 - Results and errors of each session are in the `cli/` folder of the run state.
 - Nobody can answer a permission prompt, so `permission_mode` must let a headless session work.
 
 ### The schedule
 
-`/wave start` installs a periodic tick: a `bb` automation, else launchd (macOS), else cron.
+`/wave start` installs a periodic tick: a `bb` automation, else launchd (macOS), else cron. The
+controller removes it when the pool is done.
 
 ```bash
 python3 tools/pa/wave.py schedule status

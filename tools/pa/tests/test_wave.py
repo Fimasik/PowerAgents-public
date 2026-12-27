@@ -1,6 +1,8 @@
 """Contract tests for tools/pa/wave.py (fake launcher, temporary git repos)."""
+import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,6 +58,10 @@ CONFIG = {
 
 
 class WaveCase(unittest.TestCase):
+    # Suites written before pools (PRD-056) tick inside one: before each tick every PRD whose
+    # file says ready joins the owner's pool, so a PRD made ready between ticks still launches.
+    auto_pool = True
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve() / "repo"
@@ -100,7 +106,51 @@ class WaveCase(unittest.TestCase):
     def wave(self, *args, env=None):
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=str(self.root),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True, env=clean_env(env))
+                              universal_newlines=True, env=clean_env(self.pool_env(args, env)))
+
+    def pool_env(self, args, env):
+        """The environment of a wave.py call; a tick of an auto_pool suite runs in a pool."""
+        if not (self.auto_pool and args and args[0] in ("tick", "relaunch")) \
+                or "--dry-run" in args:
+            return env  # a dry run is what the owner reads before a start
+        env = dict(env or {})
+        env.setdefault("PA_SCHEDULE_ADAPTER", "fake")  # a pool's end never meets a real one
+        if args[0] == "relaunch":  # the owner's relaunch, from the control thread
+            env.setdefault("BB_THREAD_ID", "thr_test")
+            return env
+        self.start_pool()
+        return env
+
+    def start_pool(self):
+        """What `wave.py start` leaves behind, without its schedule and tick: a control thread
+        and a pool event for the ready PRDs that are not members yet."""
+        ready = []
+        for path in sorted((self.root / self.config["prd_dir"]).glob("*.md")):
+            m = re.match(r"([0-9]+)_", path.name)
+            if m and re.search(r"^status: (ready|building)\s*$", path.read_text(), re.M):
+                ready.append(int(m.group(1)))
+        members, path = set(), self.state / "events.jsonl"
+        for line in path.read_text().splitlines() if path.exists() else []:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue  # a corrupt line is the controller's to report
+            if ev["event"] == "pool_started":
+                members.update(ev.get("ids") or [])
+            elif ev["event"] == "pool_done" or (ev["event"] == "pool_stopped"
+                                                 and ev.get("hard")):
+                members = set()
+        new = [n for n in ready if n not in members]
+        if not new:
+            return
+        self.state.mkdir(parents=True, exist_ok=True)
+        control = self.state / "control"
+        if not control.exists():
+            control.write_text("thr_test\n")
+        with open(str(self.state / "events.jsonl"), "a") as fh:
+            fh.write(json.dumps({"ts": datetime.datetime.now().isoformat(timespec="seconds"),
+                                 "prd": 0, "event": "pool_started", "ids": new,
+                                 "flight": [], "control": "fixture"}) + "\n")
 
     def events(self, kind=None):
         path = self.state / "events.jsonl"
@@ -134,7 +184,10 @@ class WaveCase(unittest.TestCase):
         prd.write_text(text)
         self.git("add", str(prd), cwd=wt)
         self.git("commit", "-q", "-m", "docs(prd): close (PRD-%03d)" % num, cwd=wt)
-        self.git("merge", "-q", "--ff-only", "prd/%03d-%s" % (num, slug))
+        branch = "prd/%03d-%s" % (num, slug)
+        if self.git("merge", "-q", "--ff-only", branch, check=False).strip():
+            self.git("rebase", "-q", "main", cwd=wt)  # main moved: rebase, as an executor does
+            self.git("merge", "-q", "--ff-only", branch)
 
 
 class Eligibility(WaveCase):
@@ -412,6 +465,8 @@ class BbAdapter(WaveCase):
         self.assertEqual(self.events("launched")[0]["session"], "thr_030")
 
     def test_bb_status_mapping_and_not_found(self):
+        self.config["notify"] = "none"  # every launch has a control thread now (PRD-056)
+        self.write_config()
         for n in (30, 31, 32):
             self.add_prd(n, slug="t%d" % n, touch="[p%d/]" % n)
         self.commit()

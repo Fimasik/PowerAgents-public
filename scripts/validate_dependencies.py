@@ -36,6 +36,7 @@ except ImportError:
     HAS_YAML = False
 
 # Where a model is chosen, besides agents and commands
+AGENT_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_SELECTION_FILES = (".poweragents/config.json", "tools/pa/config.example.json",
                          "tools/pa/routing.json")
 VERSIONED_MODEL = re.compile(r"claude-(?:[a-z]+-)?\d[\w.-]*")
@@ -509,6 +510,7 @@ class DependencyValidator:
         self._check_duplicate_agent_skills()
         self._check_frontmatter_parseable()
         self._check_model_pins()
+        self._check_agent_effort()
 
     def _check_broken_references(self) -> None:
         """Check for references to non-existent artifacts."""
@@ -673,6 +675,28 @@ class DependencyValidator:
                         issue=f"Model pinned to a version: '{pin}' - use the family name",
                         line_num=num
                     ))
+
+    def _check_agent_effort(self) -> None:
+        """Check that every agent declares an explicit effort.
+
+        Effort is always chosen for the task, never left to a model or account
+        default. Exact lower-case levels only.
+        """
+        for artifact_id, artifact in self.artifacts.items():
+            if artifact.type != "agent":
+                continue
+            effort = artifact.frontmatter.get("effort")
+            if effort is None:
+                issue = "Agent has no effort: - declare one of " + "|".join(AGENT_EFFORTS)
+            elif str(effort) not in AGENT_EFFORTS:
+                issue = f"Agent effort '{effort}' is not one of " + "|".join(AGENT_EFFORTS)
+            else:
+                continue
+            self.errors.append(ValidationError(
+                severity="error",
+                artifact=artifact_id,
+                issue=issue
+            ))
 
     def _check_frontmatter_parseable(self) -> None:
         """Check that every agent's frontmatter parsed cleanly.

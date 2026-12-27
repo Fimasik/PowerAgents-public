@@ -49,15 +49,15 @@ Under `--auto`, use defaults: **two scenarios** (Lean + Conservative), **hours-o
 
 ## Phase 3 — Parallel calibration research
 
-Unless `--no-research`, **dispatch 2 `researcher` agents (`model: sonnet`) in a SINGLE message** (two Agent invocations) so they run concurrently:
+Unless `--no-research`, **dispatch 2 `researcher` agents (`model: sonnet`, `effort: medium`) in a SINGLE message** (two Agent invocations) so they run concurrently:
 
 ```
-Subagent 1 (researcher, model: sonnet): Build-vs-buy / reuse
+Subagent 1 (researcher, model: sonnet, effort: medium): Build-vs-buy / reuse
   - For each major capability: managed-service or OSS that REMOVES eng hours
     while respecting hard constraints (data residency, licensing, security).
   - Return: capability → approach → build/buy/reuse → effort impact → risk.
 
-Subagent 2 (researcher, model: sonnet): Effort & team benchmarks
+Subagent 2 (researcher, model: sonnet, effort: medium): Effort & team benchmarks
   - Comparable-project person-months, team-composition ratios, and the line
     items most commonly under-estimated. Challenge the bottom-up number.
   - Return: ranges + a calibration verdict.

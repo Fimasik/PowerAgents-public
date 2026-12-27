@@ -2,6 +2,7 @@
 name: researcher
 description: Use this agent for technology evaluation, market/competitive analysis, or user/JTBD research — choosing technologies or libraries, understanding markets and competitors, validating features, or assessing product-market fit. The dispatching command sets the model tier per research type.
 model: sonnet
+effort: medium
 tools: Read, Glob, Grep, WebSearch, WebFetch, Bash
 disallowedTools: Write, Edit
 skills:

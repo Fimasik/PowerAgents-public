@@ -41,11 +41,11 @@ the cache discipline in CLAUDE.md.
 Model tiering is set at dispatch time, not in the agent's frontmatter
 (frontmatter default: `sonnet`):
 
-| Research type | Dispatch `model:` | Dispatch prompt |
+| Research type | Dispatch `model:` / `effort:` | Dispatch prompt |
 |---------------|-------------------|-----------------|
-| `--type=market` | `model: opus` | research prompt as-is |
-| `--type=product` | `model: opus` | prepend, as the FIRST line of the prompt text: Glob `**/skills/ajtbd-methodology/SKILL.md` (project `.claude/` first, then `~/.claude/`, then wherever the plugin installed it), Read it before beginning research; none found → say so, do not guess. |
-| `--type=tech` | none — agent default (`sonnet`) | research prompt as-is |
+| `--type=market` | `model: opus`, `effort: high` | research prompt as-is |
+| `--type=product` | `model: opus`, `effort: high` | prepend, as the FIRST line of the prompt text: Glob `**/skills/ajtbd-methodology/SKILL.md` (project `.claude/` first, then `~/.claude/`, then wherever the plugin installed it), Read it before beginning research; none found → say so, do not guess. |
+| `--type=tech` | none — agent default (`sonnet`, `effort: medium`) | research prompt as-is |
 
 The product-type line goes INSIDE the dispatch prompt text: a subagent only
 receives knowledge via its `skills:` frontmatter or an instruction written in

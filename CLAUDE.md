@@ -18,6 +18,8 @@ PowerAgents is a curated library of reusable AI agent prompts organized by busin
 
 Models: researcher = sonnet default (`/research` dispatches `model: opus` for market/product types, rare strategic synthesis); evaluator = fable (always the best available model); rest (incl. prd-validator) = sonnet — sonnet is the floor, haiku is not used. Every agent MUST declare `model:` and its `skills:` must exist in `.claude/skills/` (pre-commit verifies).
 
+Effort: always set, never left to a model or account default. Agents declare `effort:` in frontmatter (pre-commit verifies) — evaluator high (verdicts; a miss costs a fix round), researcher, competitor-watcher and prd-validator medium (bounded search and checking). Dispatches with a `model:` override set `effort:` too (`/research` market and product high, `/ship` Explore low, the rest medium); wave sets it per route in `tools/pa/routing.json`.
+
 ## Delegation
 
 - Executing a PRD → its own session in its own worktree.

@@ -462,6 +462,19 @@ GIT_PROGRAM_ENV = ("GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EDITO
                    "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_ASKPASS", "GIT_PROXY_COMMAND",
                    "GIT_EXEC_PATH", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
                    "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE")
+SHELL_STARTUP_ENV = ("BASH_ENV", "ZDOTDIR")  # a file a starting shell runs first
+# ENV is read only by an interactive shell: checked where a shell starts with -i
+
+
+def _program_env(name):
+    """Why assigning NAME makes a program run what the gate cannot see, else None."""
+    if name in GIT_PROGRAM_ENV or name.startswith("GIT_CONFIG_"):
+        return "makes git run a program"
+    if name in SHELL_STARTUP_ENV:
+        return "makes a shell run a file first"
+    return None
+
+
 TEMP_DIRS = ("/private/tmp", "/private/var/folders")  # compared after _canon
 DEVICES = ("/dev/null", "/dev/stdout", "/dev/stderr")
 # The two markers hold a NUL, which check_problems refuses in a check: they cannot be forged
@@ -835,6 +848,7 @@ class Cmd(object):
         self.lst = 0         # the and-or list it belongs to
         self.ors = False     # an || came before it in its list
         self.bg = False      # its list runs in the background
+        self.funcdef = False  # NAME ( ): a function definition
 
     def top(self):
         """True when an assignment here runs in the checking shell itself, and does so
@@ -904,6 +918,8 @@ def _parse(tokens):
                 if j >= 0 and tokens[j][0] == "op" and tokens[j][1] in ("&&", "||", "|", "|&"):
                     i += 1
                     continue
+            if tok == "(" and cmd.words and tokens[i + 1:i + 2] == [("op", ")")]:
+                cmd.funcdef = True  # NAME ( ) body: the body follows as commands
             if cmd.words or cmd.redirs:
                 cmd.after = tok
                 cmds.append(cmd)
@@ -1013,8 +1029,10 @@ class Scope(object):
         self.ors = False    # an || came before the command being read in its list
         self.counts = {}
         self.clean_env = False  # a wrapper may have changed the env: $TMPDIR is unknown
-        self.flags = {}  # shared with child scopes; "tmpdir": TMPDIR set somewhere
+        self.flags = {}  # shared with child scopes; "tmpdir": TMPDIR set somewhere;
+        # "unseen": a command may set a variable out of the gate's sight (no name trusted)
         self.ran, self.written = [], set()
+        self.assigned = set()  # names the text of a nested shell (or its parents) assigns
         tracked, common = _repo_info(real)
         self.tracked = {_canon(t) for t in tracked}
         allow = os.environ.get("PA_APPROVED_CHECKS")
@@ -1030,6 +1048,7 @@ class Scope(object):
         _prepass(_parse(_lex(text)), assigned)
         inner = copy.copy(self)
         inner.clean_env = self.clean_env or clean_env
+        inner.assigned = self.assigned | set(assigned)
         inner.exported = {} if clean_env else {k: v for k, v in self.exported.items()
                                                if k not in assigned}
         inner.safe = dict(inner.exported)
@@ -1061,13 +1080,20 @@ class Scope(object):
         if first[0] == "lit" and not first[2] and first[1].startswith("~"):
             return None
         bases = None
+        if first[0] in ("var", "sub") and (
+                self.counts.get("IFS") or "IFS" in self.flags.get("names", ()) or
+                "IFS" in self.assigned or (first[0] == "sub" and self.flags.get("unseen"))):
+            return None  # word splitting on a changed IFS is not modelled
         if first[0] == "var":
             name = first[1]
-            if self.counts.get("IFS"):
-                return None
-            if name in self.safe and first[2] and (self.safe_lst.get(name) is None or (
+            if name in self.safe and first[2] and not self.flags.get("unseen") and \
+                    name not in self.flags.get("names", ()) and (
+                    self.safe_lst.get(name) is None or (
                     self.safe_lst[name] == self.lst and not self.ors)):
                 bases = self.safe[name]
+            elif self.flags.get("unseen") or name in self.assigned or \
+                    name in self.flags.get("names", ()):
+                return None  # a name set out of sight, or by a nested shell's own text
             elif name == "PWD" and not self.counts.get(name) and first[2]:
                 bases = set(self.cwds)
             elif name == "TMPDIR" and not self.tmpdir_changed() and not self.clean_env \
@@ -1415,8 +1441,8 @@ def _command(words, scope, add):
         assign = w.assignment()
         if assign:
             name = assign[0]
-            if name in GIT_PROGRAM_ENV or name.startswith("GIT_CONFIG_"):
-                add("%s=: makes git run a program" % name)
+            if _program_env(name):
+                add("%s=: %s" % (name, _program_env(name)))
             if name == "GLOBIGNORE":
                 add("GLOBIGNORE=: changes globbing the gate does not model")
             i += 1
@@ -1434,8 +1460,8 @@ def _command(words, scope, add):
         if base == "env":
             for x in words[i + 1:]:
                 m = ASSIGN.match(x.literal() or "")
-                if m and (m.group(1) in GIT_PROGRAM_ENV or m.group(1).startswith("GIT_CONFIG_")):
-                    add("%s=: makes git run a program" % m.group(1))
+                if m and _program_env(m.group(1)):
+                    add("%s=: %s" % (m.group(1), _program_env(m.group(1))))
         if base in ("watch", "parallel"):
             add("%s: runs its command text through a shell" % base)
         if base == "uv" and i + 1 < len(words) and words[i + 1].literal() == "run":
@@ -1496,6 +1522,14 @@ def _prepass(cmds, counts):
         except Unparseable:  # NAME+= or NAME[i]=: still an assignment of NAME
             return (ASSIGN.match(w.parts[0][1]).group(1), None)
     for c in cmds:
+        inner = [t for w in c.words for t in w.subs()]  # $( ), backticks, <( ), heredocs
+        for op, target in c.redirs:
+            if isinstance(target, Word):
+                inner += target.subs()
+            elif target.body is not None and not target.quoted:
+                inner += _body_subs(target.body)
+        for text in inner:
+            _prepass(_parse(_lex(text)), counts)
         lits = [w.literal() for w in c.words]
         done = set()  # the words this first reading counted
         for k, w in enumerate(c.words):
@@ -1516,7 +1550,7 @@ def _prepass(cmds, counts):
         _prepass_behind(c.words, done, bump)
         if first == "eval":
             try:
-                text = " ".join(w.literal() for w in c.words[1:])
+                text = " ".join(w.literal() for w in _eval_args(c.words[1:], lambda r: 0))
                 _prepass(_parse(_lex(text)), counts)
             except (TypeError, Unparseable):
                 pass
@@ -1687,6 +1721,40 @@ def _name_words(name, args):
     return _operands(args)
 
 
+UNSEEN_SETTERS = ("source", ".", "read", "mapfile", "readarray", "getopts")
+
+
+def _eval_args(args, add):
+    """eval's text words: bash's eval takes a leading -- and refuses any other option."""
+    if args and args[0].literal() == "--":
+        return args[1:]
+    if args and (args[0].literal() or "")[:1] == "-":
+        add("eval with an option the gate does not model")
+    return args
+
+
+def _distrust_text(text, scope):
+    """eval or trap text: unreadable text trusts no name in the whole check; readable text
+    drops trust in the names _prepass finds assigned in it (setters it runs are read by
+    the analysis of the text itself)."""
+    counts = {}
+    try:
+        if text is None:
+            raise Unparseable("unreadable")
+        _prepass(_parse(_lex(text)), counts)
+    except Unparseable:
+        scope.flags["unseen"] = True
+        return
+    scope.flags.setdefault("names", set()).update(counts)
+
+
+# a function with one of these names changes what the gate reads the command as
+FUNC_SHADOWED = ("mktemp", "cd", "pushd", "popd", "pwd", "rm", "unlink", "eval", "trap",
+                 "exec", "set", "shopt", "alias", "git", "find", "printf", "echo", "test",
+                 "cat", "chmod", "chown", "chgrp", "mv", "cp", "mkdir", "touch", "tee", "ln",
+                 "uv", "python", "python3", "unset", "dirname", "basename", "realpath")
+
+
 def _analyse(cmd, scope, depth):
     if depth > 8:
         raise Unparseable("nesting deeper than 8")
@@ -1698,8 +1766,8 @@ def _analyse(cmd, scope, depth):
     if depth == 0:
         _prepass(cmds, scope.counts)
         for key in sorted(scope.counts):
-            if key in GIT_PROGRAM_ENV or key.startswith("GIT_CONFIG_"):
-                add("%s assigned: makes git run a program" % key)
+            if _program_env(key):
+                add("%s assigned: %s" % (key, _program_env(key)))
         if scope.counts.get("GLOBIGNORE"):
             add("GLOBIGNORE assigned: changes globbing the gate does not model")
     for n, c in enumerate(cmds):
@@ -1717,6 +1785,19 @@ def _analyse(cmd, scope, depth):
                 for inner in _body_subs(target.body):
                     reasons.extend(_analyse(inner, scope, depth + 1))
         name, word, args, xargs = _command(c.words, scope, add)
+        if name in UNSEEN_SETTERS or (name == "printf" and args and (
+                any(x.startswith("-v") for x in _lits(args)) or args[0].literal() is None
+                or args[0].brace or args[0].glob()) and (
+                args[0].literal() is not None or _name_head(args[0])[0][:1] in ("", "-"))):
+            scope.flags["unseen"] = True  # shared by every child scope: the whole check
+        if c.funcdef and args:
+            add("a function definition with several names (zsh)")
+        if c.funcdef and word is not None and (
+                name in FUNC_SHADOWED + UNSEEN_SETTERS + NAME_SETTERS + KEYWORDS or
+                name in WRAPPERS or name in SHELLS or name in OTHER_SHELLS):
+            add("a function named %s: changes what the gate reads that command as" % name)
+        if name == "alias":
+            add("alias: changes what a command name runs")
         if c.top() and depth == 0 and c.words and all(w.assignment() for w in c.words):
             for w in c.words:  # a plain top-level assignment: maybe a variable we can trust
                 key, value = w.assignment()
@@ -1740,8 +1821,8 @@ def _analyse(cmd, scope, depth):
                     if m and (m.group(2) or m.group(3)):
                         raise Unparseable("array or += assignment in %s" % name)
                     key = re.match(r"^[A-Za-z_]*[A-Za-z0-9_]*", head).group(0)
-                    if key in GIT_PROGRAM_ENV or key.startswith("GIT_CONFIG_"):
-                        add("%s assigned: makes git run a program" % key)
+                    if _program_env(key):
+                        add("%s assigned: %s" % (key, _program_env(key)))
                     elif key == "GLOBIGNORE":
                         add("GLOBIGNORE assigned: changes globbing the gate does not model")
             if name in ("declare", "typeset", "local") and any(
@@ -1815,14 +1896,15 @@ def _marks_expanding(toks):
     return found
 
 
-def _heredoc_text(body):
+def _heredoc_text(body, ok=lambda text: True):
     """The text a shell reads from an unquoted heredoc after bash's own unescaping: \\$ is
     $, \\` is `, \\\\ is \\, backslash-newline joins lines. The outer shell's own
     expansions stay as they are and the inner shell is analysed as if it expanded them,
     which holds unless one lands where the inner shell reads text literally (single quotes,
     a comment, a quoted heredoc: found with the same lexer) or right after a lone
     backslash in the unescaped text (whatever was removed between them); such a body is
-    refused. Returns the text and the names the outer expansions read."""
+    refused, and so is an outer expansion ok() refuses (it gets the expansion's text).
+    Returns the text and the names the outer expansions read."""
     out, outer, names, i = [], set(), set(), 0
     while i < len(body):
         ch, nxt = body[i], body[i + 1:i + 2]
@@ -1841,6 +1923,9 @@ def _heredoc_text(body):
             if ch == "`" or (ch == "$" and re.match(r"[A-Za-z0-9_{(@*#?$!-]", nxt)):
                 if out and out[-1] == "\\":  # a lone backslash from \\ stands right before
                     raise Unparseable("a backslash before an expansion in a heredoc")
+                if not ok(re.match(OUTER_EXPANSION, body[i:]).group(0)):
+                    raise Unparseable("an expansion in a heredoc fed to a shell that is not "
+                                      "a trusted plain path")
                 outer.add(len(out))
                 m = re.match(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)", body[i:])
                 if m:
@@ -1856,6 +1941,33 @@ def _heredoc_text(body):
     return "".join(out), names
 
 
+OUTER_EXPANSION = (r"\$\(mktemp(?: -d)?\)|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+                   r"|\$[A-Za-z_][A-Za-z0-9_]*|[\s\S]{1,2}")
+
+
+def _plain_outer(text, scope):
+    """An outer expansion the inner shell may read as code: $(mktemp [-d]), an unassigned
+    HOME, PWD or TMPDIR, or a trusted name whose every path has only plain characters."""
+    if text in ("$(mktemp)", "$(mktemp -d)"):
+        return True
+    name = text.strip("${}")
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return False
+    def plain(values):
+        return all(re.fullmatch(r"[A-Za-z0-9_./+-]*", v.replace("\0", "")) for v in values)
+    if name in ("HOME", "PWD", "TMPDIR"):
+        if scope.counts.get(name) or (name == "TMPDIR" and scope.tmpdir_changed()) or \
+                scope.flags.get("unseen") or name in scope.assigned or \
+                name in scope.flags.get("names", ()):
+            return False
+        # the outer shell pastes the real value: the gate's own HOME and TMPDIR, any cwd
+        return plain(scope.cwds if name == "PWD" else [os.environ.get(name, "")])
+    word = Word()
+    word.parts = [("var", name, True, None)]
+    paths = scope.resolve(word)
+    return paths is not None and plain(paths)
+
+
 def _shell_input(c, scope, add, depth, name):
     """A shell without -c or a script reads stdin: only a heredoc or here-string is read."""
     fed = [t for op, t in c.redirs if op in ("<<", "<<-", "<<<")]
@@ -1866,7 +1978,7 @@ def _shell_input(c, scope, add, depth, name):
         if isinstance(t, Doc):
             body, outer = t.body or "", set()
             if not t.quoted:
-                body, outer = _heredoc_text(body)
+                body, outer = _heredoc_text(body, lambda x: _plain_outer(x, scope))
             add_all(add, _nested_shell(body, c, scope, depth, outer))
         else:
             text = t.literal()
@@ -1940,6 +2052,10 @@ def _rules(name, word, args, c, scope, add, xargs, later, depth):
         add("%s piped to an interpreter: download and run" % name)
     if name in OTHER_SHELLS:
         add("%s: a shell the gate does not model" % name)
+    if name == "zsh" and (scope.counts.get("HOME") or "HOME" in scope.assigned or
+                          "HOME" in scope.flags.get("names", ()) or scope.flags.get("unseen") or
+                          any(re.match(r"^HOME=", x.literal() or "") for x in c.words)):
+        add("zsh after HOME is assigned: its startup files move")
     if name in SHELLS:
         if xargs:
             add("%s under xargs or parallel: runs text built from its input" % name)
@@ -1951,13 +2067,16 @@ def _rules(name, word, args, c, scope, add, xargs, later, depth):
         else:
             _script(name, ops[0], scope, add)
     if name == "eval":
+        args = _eval_args(args, add)
         text = [w.literal() for w in args]
+        _distrust_text(None if None in text else " ".join(text), scope)
         if None in text:
             add("eval of text the gate cannot read")
         else:
             add_all(add, _analyse(" ".join(text), scope, depth + 1))
     if name == "trap" and ops:
         text = ops[0].literal()
+        _distrust_text(text, scope)
         if text is None:
             add("trap with text the gate cannot read")
         elif text not in ("-", ""):
@@ -2045,6 +2164,16 @@ def _shell(name, args, c, scope, add, depth):
         if a == "-":
             k, stdin = k + 1, True
             break
+        if a in SHELL_ARG_OPTS or a.split("=")[0] in SHELL_ARG_OPTS + ("--login",
+                                                                    "--interactive") or \
+                (a[:1] in ("-", "+") and a[1:2] != "-" and set(a[1:]) & set("il")):
+            scope.flags["unseen"] = True  # startup files the gate cannot see may set names
+            if (a.split("=")[0] == "--interactive" or (a[:1] in ("-", "+") and a[1:2] != "-"
+                                                       and "i" in a[1:])) and (
+                    scope.counts.get("ENV") or "ENV" in scope.assigned or
+                    "ENV" in scope.flags.get("names", ()) or
+                    any(re.match(r"^ENV=", x.literal() or "") for x in c.words)):
+                add("%s -i after ENV is assigned: runs that file first" % name)
         if a in SHELL_ARG_OPTS:
             k += 2
             continue
@@ -2100,9 +2229,12 @@ def check_problems(cmd, root="."):
     try:
         scope = Scope(root)
         reasons = _analyse(cmd, scope, 0)
-        if scope.flags.get("tmpdir"):  # found anywhere: read every use again, the earlier too
+        flags = {k: True for k in ("tmpdir", "unseen") if scope.flags.get(k)}
+        if scope.flags.get("names"):
+            flags["names"] = set(scope.flags["names"])
+        if flags:  # found anywhere: read every use again, the earlier too
             scope = Scope(root)
-            scope.flags["tmpdir"] = True
+            scope.flags.update(flags)
             reasons = _analyse(cmd, scope, 0)
         written = {w.casefold() for w in scope.written}  # macOS ignores case
 

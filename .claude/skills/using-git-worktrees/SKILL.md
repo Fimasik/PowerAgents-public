@@ -192,8 +192,8 @@ git push origin main
 
 The repo ships the same steps as a hook: `scripts/hooks/cleanup-worktrees.sh`. Install it by the steps in `scripts/hooks/README.md` (copy to `~/.claude/hooks/`, `chmod +x`, register as a `PreToolUse` hook with matcher `Bash` in `~/.claude/settings.json`); then `git push` triggers cleanup automatically. The hook:
 
-1. Filters merged worktrees on auto-managed branches (`worktree-*`, `ship/*`, `session/*`).
-2. Copies untracked artifacts from `product/runbooks`, `product/review`, `product/sessions`, `product/plans`, `product/think`, `product/UAT`, `product/ai_tasks` to the main repo using `cp -rn` (no clobber — never overwrites main-repo files).
+1. Filters merged worktrees on auto-managed branches (`worktree-*`, `ship/*`, `session/*`, and PRD session branches `prd/*`, `wave/*`, `AI/prd-*` only when `tools/pa/cleanup.py hook-take` allows: no pending wave-controller cleanup, a commit made on the branch, no process working in it).
+2. Copies untracked artifacts to the main repo without overwriting: with `tools/pa/cleanup.py`, its `cleanup.keep_dirs` (a failed copy keeps the worktree); otherwise `product/runbooks`, `product/review`, `product/sessions`, `product/plans`, `product/think`, `product/UAT`, `product/ai_tasks` with `cp -rn`.
 3. Runs `git worktree remove` (NOT `rm -rf`) — modified tracked files block removal and surface as `SKIPPED` in the log/output.
 4. Deletes merged branches matching the same patterns.
 5. Logs every action to `<main_repo>/.claude/logs/worktree-cleanup.log`.

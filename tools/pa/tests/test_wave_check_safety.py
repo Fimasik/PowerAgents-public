@@ -29,7 +29,7 @@ class AllowlistMixin(object):
     def wave(self, *args, env=None):
         import subprocess
         from test_wave import SCRIPT
-        extra = dict(env or {}, PA_APPROVED_CHECKS=str(self.allow))
+        extra = dict(self.pool_env(args, env) or {}, PA_APPROVED_CHECKS=str(self.allow))
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), cwd=str(self.root),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True, env=clean_env(extra))

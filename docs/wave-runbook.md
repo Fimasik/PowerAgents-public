@@ -10,19 +10,35 @@ Details of config, routing and state: the `wave-orchestration` skill.
   `.poweragents/config.json` with the detected checks, copies `tools/pa/` with a version stamp
   and inventories the project's skills; `/pa-init --check` reports drift later.
   Without it: copy `tools/pa/config.example.json` to `.poweragents/config.json`.
-- Look before you start: `python3 tools/pa/wave.py tick --dry-run` prints what would launch.
+- Look before you start: `python3 tools/pa/wave.py tick --dry-run` prints what a start would take.
 - A PRD you are already building by hand still reads `ready`: `/wave hold N` it first,
-  or the first tick starts a second session for it.
+  or the start takes it and launches a second session for it.
 
-## 2. Start
+## 2. Start a pool
 
-Open a thread in the repository and type `/wave start`.
+Nothing launches by itself. Open a thread in the repository and type `/wave start`, or tell
+a session "you are the control thread" (it runs `python3 tools/pa/wave.py start` itself, since
+`/wave` is yours to type, then reports the pool's progress).
 
-That thread is now the **control thread**: sessions report their final answer to it.
-`python3 tools/pa/wave.py status` in any terminal shows which thread it is.
-It also installs the schedule: a tick every 2 minutes, by a `bb` automation, else launchd,
-else cron. Check it with `python3 tools/pa/wave.py schedule status` (adapter and last tick).
-Another period: `python3 tools/pa/wave.py schedule install --every 300`.
+- The start takes the PRDs that are `ready` at that moment: that set is the **pool**. A member
+  whose `needs` or `touch` waits for another starts later; a PRD made ready afterwards waits
+  for the next start. `/wave start` again while a pool runs adds what is ready now.
+- That thread is the **control thread**: sessions report their final answer to it.
+  `python3 tools/pa/wave.py status` shows which thread it is and the pool.
+- The start installs the schedule: a tick every 2 minutes, by a `bb` automation, else launchd,
+  else cron. Check it with `python3 tools/pa/wave.py schedule status` (adapter and last tick).
+  Another period while a pool runs: `python3 tools/pa/wave.py schedule install --every 300`
+  (a later `/wave start` keeps it). A schedule with no pool removes itself at its next tick.
+- When nothing of the pool is left to do (all landed, or stalled, held, needing you), and no
+  landed PRD still waits for its session to end before its worktree and branch are cleaned
+  up, the controller sends one "pool done" message to the control thread, naming each PRD and why,
+  then removes the schedule and waits for your next `/wave start`.
+- `/wave attach` alone only records the thread; it starts nothing. `/wave detach` during a
+  pool stops it: nothing more launches, running work lands, then the pool ends.
+- After a pool ended (or a hard stop): `/wave relaunch N` from the control thread reopens a
+  pool for N (outside bb add `--control NAME`); `/wave release N` only allows N again, it
+  launches with your next `/wave start`. A stalled session you revived by answering in its
+  thread is landed after your next `/wave start`.
 
 ## 3. During the day
 
@@ -40,8 +56,9 @@ from a session. Do those in another thread. Any thread may run `/wave` to look.
 
 ## 5. Adding work
 
-Put a new PRD with `status: ready` on the target branch. The next tick picks it up;
-there is nothing else to register. `needs:` and `touch:` decide when it may start.
+Put a new PRD with `status: ready` on the target branch, then `/wave start`: it joins the
+running pool, or starts a new one. There is nothing else to register. `needs:` and `touch:`
+decide when it may start.
 
 ## 6. Stalls, limits, NEEDS HUMAN
 
@@ -65,12 +82,35 @@ under launchd and cron.
 
 ## 7. Stop and resume
 
-`/wave stop` removes the schedule and forgets the control thread. Running sessions go on,
-but nothing is landed, cleaned up or launched until the next start. State survives in the
-repository's git directory (`.git/pa-waves/`), so `/wave start` in a new thread takes over.
+`/wave stop` launches nothing more. The schedule keeps ticking until the running work has
+landed (or stalled), then the pool ends as above. `/wave stop --hard` stops every running
+session now, marks each of those PRDs NEEDS HUMAN (`hard stop`, never relaunched by itself),
+removes the schedule and forgets the control thread; worktrees and branches stay for you.
+Neither waits for a tick in progress: the tick sees the stop before its next launch, and
+after `--hard` it spawns, resumes and lands nothing more, even mid-step; a session it
+started as the stop came in is stopped and marked the same way. If a
+schedule could not be removed, the stop says so and `status` keeps saying it until
+`python3 tools/pa/wave.py schedule remove`.
+State survives in the repository's git directory (`.git/pa-waves/`), so `/wave start` in a
+new thread takes over.
 
 The schedule uses the `PATH` of the shell that installed it and runs in the main checkout.
-After moving tools or the repository: `/wave stop` (before the move), `/wave start`.
+After moving tools or the repository: `python3 tools/pa/wave.py schedule remove` (before the
+move), then `/wave start`.
+
+### Cleanup
+
+An executor removes its own build output when it finishes (`python3 tools/pa/cleanup.py
+builds`, the entries of `cleanup.build_paths`; an entry that reaches outside the worktree
+is refused and nothing goes). After a landing the controller copies untracked files under
+`cleanup.keep_dirs` into the main checkout without overwriting - a file that differs from
+main's file of the same name is saved next to it as `<stem>.PRD-NNN<ext>` (`-2`, `-3` when
+that name holds a different file), so no artifact keeps a worktree alive and nothing is
+lost - removes the worktree, deletes
+the branch only when the target holds it, runs `cleanup.commands` and, with
+`cleanup.xcode_derived_data: true`, removes Xcode DerivedData of worktrees that are gone
+(`cleanup.py derived-data --repo .`). A PRD that did not land is not cleaned: its worktree
+and branch wait for you.
 
 ## 8. Cost
 
@@ -84,7 +124,8 @@ config turns reports off). Spend of the 5-hour window and the last 7 days:
 Set `"launcher": "cli"` in the config: sessions are detached `claude -p` processes, and the
 schedule falls to launchd (macOS) or cron.
 
-- Type `/wave start` in a Claude Code session in the repository; there is no control thread.
+- Type `/wave start --control NAME` in a Claude Code session in the repository; NAME stands
+  for the control thread. "Pool done" goes to `.git/pa-waves/inbox/pool.md`.
 - Reports: `/wave`. Each session's result and errors: `.git/pa-waves/cli/<session>.json`, `.err`.
 - `permission_mode` must let a headless session work: nobody can answer a prompt.
 - `budget.per_prd_usd` is passed as `--max-budget-usd`, per `claude -p` run.

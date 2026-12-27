@@ -58,6 +58,7 @@ One agent runs phases 1-5 (stable prefix, variable tail):
 Agent:
   subagent_type: general-purpose
   model: sonnet
+  effort: medium
   prompt: |
     Before anything else: invoke Skill(research-methodology),
     Skill(ajtbd-methodology) and Skill(doc-templates), then Read the

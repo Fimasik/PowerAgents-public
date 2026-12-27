@@ -40,7 +40,7 @@ State the plan in at most 3 lines and proceed. Ask only when a required input is
 
 ## Phase 1: Delegate to General-Purpose
 
-Dispatch to `general-purpose` agent (`model: sonnet`). First instruction inside the prompt below: invoke `Skill(prd-template)` before writing anything else — a subagent only picks up skill content via its own frontmatter or an instruction inside its own dispatch prompt; an orchestrator-side `Skill()` call never reaches the subagent.
+Dispatch to `general-purpose` agent (`model: sonnet`, `effort: medium`). First instruction inside the prompt below: invoke `Skill(prd-template)` before writing anything else — a subagent only picks up skill content via its own frontmatter or an instruction inside its own dispatch prompt; an orchestrator-side `Skill()` call never reaches the subagent.
 
 ```
 Create PRD from feature request.
@@ -94,6 +94,7 @@ After the script checks, run adversarial review and fact-check in parallel:
 Agent:
   subagent_type: prd-validator
   model: sonnet
+  effort: medium
   prompt: |
     Validate this PRD against the actual codebase.
     Check: do referenced files exist? Do referenced functions/classes exist?

@@ -75,6 +75,7 @@ Stable prefix, variable tail:
 Agent:
   subagent_type: general-purpose
   model: sonnet
+  effort: medium
   prompt: |
     Before anything else: invoke Skill(ad-generation-methodology),
     Skill(analytics-methodology) and Skill(doc-templates), then Read the
