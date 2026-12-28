@@ -27,11 +27,12 @@ Do not read the queue, other PRDs (only a section your PRD points to), shared pl
 
 ```bash
 python3 tools/pa/prd.py lint <prd>          # skip for an old-format PRD
-python3 tools/pa/prd.py verify <prd> --red
+python3 tools/pa/prd.py verify <prd> --red --skip-guards
 ```
 
-- Expected: every `new` check red, every `guard` green.
-- A red guard, or a file named in Context that does not exist: add a dated note `[YYYY-MM-DD: …]` to the PRD with the reading you take; stop only if no safe default exists.
+- Expected: every `new` check red. Guards (often the full test suite) are skipped here and proven by the final run; the base they guard was verified when it landed.
+- Let the red run finish before the first commit: the pre-commit hook runs the same suite, and two runs side by side starve each other. A red run cut short is a deviation to note in the Closure.
+- A file named in Context that does not exist: add a dated note `[YYYY-MM-DD: …]` to the PRD with the reading you take; stop only if no safe default exists.
 - A `new` check already green: note it in the PRD and continue.
 - Stage a new script that a check runs (`git add <file>`) before `verify`: an untracked existing script makes the check BLOCKED, a missing one a plain FAIL.
 - `claim.strategy` is `git` in the config: the controller has already set `building` and `owner:` on the target — keep the owner as it is (step 3 skips the status change).

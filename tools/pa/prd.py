@@ -15,7 +15,7 @@ Subcommands:
   next-id [--dir D]                         next free id, zero-padded to 3 digits
   list [--dir D] [--json]                   frontmatter of every PRD (text: file name last)
   lint [FILE... | --dir D] [--since N]      format problems, one per line; exit 1 if any
-  verify FILE [--red] [--json] [--root R] [--verbose]
+  verify FILE [--red [--skip-guards]] [--json] [--root R] [--verbose]
                                             run the checks; --red = pre-work mode;
                                             exit 3 when the safety gate blocked a check
   approve-check FILE [--id ID]              approve blocked check commands (terminal only)
@@ -2350,6 +2350,10 @@ def cmd_verify(args):
     except OSError as exc:
         print("verify: cannot read %s: %s" % (args.file, exc), file=sys.stderr)
         return 2
+    if args.skip_guards and not args.red:
+        print("verify: --skip-guards works only with --red: the final run proves the guards",
+              file=sys.stderr)
+        return 2
     checks, problems = load_checks(text)
     if checks is None:
         for p in problems:
@@ -2365,8 +2369,12 @@ def cmd_verify(args):
     # every check is gated before any runs, against one read of the allowlist: a check
     # cannot approve a later one
     approved = load_approved(root)
+    def skipped(check):
+        return args.skip_guards and isinstance(check, dict) and check.get("kind") == "guard"
     verdicts = {}
     for k, check in enumerate(checks):
+        if skipped(check):
+            continue
         if isinstance(check, dict) and "manual" not in check and isinstance(check.get("cmd"), str):
             verdicts[k] = gate(check["cmd"], root, approved)
     for k, check in enumerate(checks):
@@ -2374,6 +2382,9 @@ def cmd_verify(args):
         kind = check.get("kind", "new")
         if "manual" in check:
             results.append({"id": cid, "kind": kind, "result": "MANUAL"})
+            continue
+        if skipped(check):  # a red run before any change: the final run proves the guards
+            results.append({"id": cid, "kind": kind, "result": "SKIPPED"})
             continue
         if "cmd" not in check:
             results.append({"id": cid, "kind": kind, "result": "FAIL"})
@@ -2594,6 +2605,7 @@ def main(argv=None):
     p = sub.add_parser("verify")
     p.add_argument("file")
     p.add_argument("--red", action="store_true")
+    p.add_argument("--skip-guards", action="store_true")
     p.add_argument("--json", action="store_true")
     p.add_argument("--root")
     p.add_argument("--verbose", action="store_true")

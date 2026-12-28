@@ -399,5 +399,36 @@ class CliLauncher(OpsCase):
         self.assertIn("boom", self.ok("brief"))
 
 
+class ControllerCleanup(OpsCase):
+    def test_controller_cleanup_waits_for_the_session_then_keeps_artifacts(self):
+        F = {"PA_SCHEDULE_ADAPTER": "fake", "BB_THREAD_ID": "thr_ctl"}
+        (self.root / ".gitignore").write_text(
+            ".claude/worktrees/\nlocal.env\nbuild/\nproduct/review/\n")
+        self.config["cleanup"] = {"commands": [], "build_paths": ["build"]}
+        self.write_config()
+        self.add_prd(30)
+        self.commit()
+        self.ok("start", env=F)
+        wt = self.root / ".claude/worktrees/030"
+        (wt / "build").mkdir()
+        (wt / "build/a.o").write_text("o")
+        (wt / "product/review").mkdir(parents=True)
+        (wt / "product/review/new.md").write_text("from worktree")
+        (wt / "product/review/same.md").write_text("from worktree")
+        (self.root / "product/review").mkdir(parents=True)
+        (self.root / "product/review/same.md").write_text("main copy")
+        self.land(30)
+        self.ok("tick", env=F)
+        self.assertTrue(wt.exists(), "cleanup ran while the session was running")
+        self.set_fake_state({self.spawns()[0]["session"]: "idle"})
+        self.ok("tick", env=F)
+        self.assertFalse(wt.exists())
+        self.assertEqual(self.git("branch", "--list", "prd/030-task").strip(), "")
+        review = self.root / "product/review"
+        self.assertEqual((review / "new.md").read_text(), "from worktree")
+        self.assertEqual((review / "same.md").read_text(), "main copy")
+        self.assertEqual((review / "same.PRD-030.md").read_text(), "from worktree")
+
+
 if __name__ == "__main__":
     unittest.main()

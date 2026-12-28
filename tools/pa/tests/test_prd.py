@@ -329,6 +329,28 @@ class VerifyTest(TempDirTest):
         result = run("verify", FIXTURES / "pass.md", "--red")
         self.assertEqual(result.returncode, 1, result.stdout)
 
+    def test_skip_guards_never_runs_a_guard(self):
+        marker = self.tmp / "ran"
+        text = (FIXTURES / "fail.md").read_text(encoding="utf-8")
+        text = text.replace('"kind": "guard", "ac": "the shell works", "cmd": "true"',
+                            '"kind": "guard", "ac": "the shell works", "cmd": "touch %s; false"'
+                            % marker)
+        path = write(self.tmp, "fail_guard.md", text)
+        result = run("verify", path, "--red", "--skip-guards")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("=SKIPPED", result.stdout)
+        self.assertIn("AC1=FAIL", result.stdout)
+        self.assertFalse(marker.exists())
+
+    def test_skip_guards_still_needs_new_checks_red(self):
+        result = run("verify", FIXTURES / "pass.md", "--red", "--skip-guards")
+        self.assertEqual(result.returncode, 1, result.stdout)
+
+    def test_skip_guards_is_refused_without_red(self):
+        result = run("verify", FIXTURES / "pass.md", "--skip-guards")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("--skip-guards", result.stdout)
+
     def test_manual_check_is_reported_not_run(self):
         marker = self.tmp / "ran"
         checks = ('```json\n{"checks": [{"id": "M1", "ac": "a", "manual": "look",'

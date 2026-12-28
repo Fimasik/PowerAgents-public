@@ -47,7 +47,7 @@ No worktree or branch is created yet — everything before GATE 1 is read-only, 
 
 ### Phase 1: Read and pre-check (read-only)
 
-Load the `prd-execution` skill and run its steps 1–2 (read; `prd.py lint` + `verify --red`), inline in this session. Write nothing yet: dated notes that step 2 or the fallback below would add are collected, shown at GATE 1 and written into the PRD as the first act of Phase 2.
+Load the `prd-execution` skill and run its steps 1–2 (read; `prd.py lint` + `verify --red --skip-guards`), inline in this session. Write nothing yet: dated notes that step 2 or the fallback below would add are collected, shown at GATE 1 and written into the PRD as the first act of Phase 2.
 
 **Old-format PRD** (no `touch` list, no Context section, or no checks JSON block): dispatch ONE `Explore` agent (`model: sonnet`, `effort: low`) for the files to touch, existing patterns to reuse and the PRD references that do not resolve — returned as a compact list; it becomes a dated note `[YYYY-MM-DD: touch / context from Explore]`. Its checks are its `Verify with` / Verification Manifest rows, run one by one (the skill's old-format fallback). This is not a stop.
 
