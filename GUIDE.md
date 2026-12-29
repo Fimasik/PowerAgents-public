@@ -432,6 +432,9 @@ In short, commands that could do damage outside the task:
 The full list is in the "Safety gate" paragraph of the
 [`prd-template`](.claude/skills/prd-template/SKILL.md) skill.
 
+The gate is frozen: it catches mistakes, not a determined attacker, and its known bypasses
+are listed in [`docs/check-gate-known-limits.md`](docs/check-gate-known-limits.md).
+
 ### How to read a refusal
 
 A refused check is not run. It is reported as `BLOCKED` with the reason, and the exit code is 3:
