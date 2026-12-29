@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-29T06:24:15.014037",
+  "timestamp": "2026-12-29T14:49:13.240865",
   "artifacts": {
     "commands/create-prd": {
       "type": "command",
@@ -666,7 +666,7 @@
       "target": "commands/ship",
       "type": "command",
       "pattern": "/command-name",
-      "line": 263,
+      "line": 283,
       "documentation": true
     },
     {

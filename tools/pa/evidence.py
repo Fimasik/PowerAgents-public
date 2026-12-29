@@ -79,6 +79,12 @@ def run(cmd, root):
         out, _ = proc.communicate(timeout=TIMEOUT)
         return proc.returncode, out
     except subprocess.TimeoutExpired:
+        # TERM first: prd.py verify then ends the checks it started in their own sessions
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:

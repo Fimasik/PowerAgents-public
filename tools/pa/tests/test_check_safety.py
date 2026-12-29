@@ -1418,5 +1418,372 @@ class GateGaps(SafetyCase):
             "bash -o pipefail -c 'true'")
 
 
+class GateGapsAfter062(SafetyCase):
+    """PRD-063: the gaps PRD-062 left (review round 2 and the background review A-E)."""
+
+    def test_extglob_and_zsh_glob_paren_is_refused(self):
+        """F1: the blocked rows of AC1."""
+        self.assertBlocked(
+            "bash -O extglob -c 'rm -rf .@(git)'",
+            "bash -O extglob -c 'rm -rf .!(x)'",
+            "bash -O extglob -c 'rm -rf .g@(i)t'",
+            "bash -O extglob -c 'cp -r .@(git) build/'",
+            "bash -O extglob <<'E'\nrm -rf .@(git)\nE",
+            "bash -O extglob -s <<'E'\nrm -rf .@(git)\nE",
+            "bash -euO extglob -c 'rm -rf .@(git)'",
+            "zsh -c 'rm -rf .g(i)t'",
+            "zsh <<'E'\nrm -rf .g(i)t\nE",
+            "zsh -c 'rm -rf (.git|x)'",
+            "zsh -c 'rm -rf x (.git|y)'",
+        )
+
+    def test_dollar_backslash_newline_is_refused(self):
+        """F2: the blocked rows of AC2."""
+        self.assertBlocked(
+            'echo "$\\\n(rm -rf /opt/data)"',
+            ': "$\\\n((IFS=7))"; rm -rf $(mktemp -d)',
+            ': "$\\\n{a[IFS=7]}"; rm -rf $(mktemp -d)',
+            ': $\\\n{a[IFS=7]}; rm -rf $(mktemp -d)',
+            's=a; : ${s/a/$\\\n(rm -rf /opt/data)}',
+            's=a; : "${s/a/$\\\n(rm -rf /opt/data)}"',
+            'cat <<E\n$\\\n(rm -rf /opt/data)\nE',
+            'bash -c \'echo "$\\\n(rm -rf /opt/data)"\'',
+            'bash <<\'E\'\necho "$\\\n(rm -rf /opt/data)"\nE',
+        )
+
+    def test_each_o_letter_in_a_cluster_takes_its_own_name(self):
+        """F3: the blocked rows of AC3."""
+        self.assertBlocked(
+            'bash -OO extglob cdable_vars -c true',
+            'bash -OOO extglob extglob cdable_vars -c true',
+            'bash +OO extglob cdable_vars -c true',
+            "bash -OO extglob cdable_vars -c 'grep -q x README.md'",
+            "bash -OO extglob extglob -c 'rm -rf .@(git)'",
+        )
+
+    def test_quoted_exec_counts_as_exec(self):
+        """F4: the blocked rows of AC4."""
+        self.assertBlocked(
+            'HOME=/opt "exec" -l bash -c true',
+            "HOME=/opt 'exec' -a -su bash -c true",
+            'HOME=/opt \\exec -a -su bash -c true',
+            'HOME=/opt "ex"ec -l bash -c true',
+            'HOME=/opt e\\xec -a -su bash -c true',
+            'export HOME=/opt; "exec" -l bash -c true',
+        )
+
+    def test_bash_own_ints_and_command_unset(self):
+        """F5: the blocked rows of AC5."""
+        self.assertBlocked(
+            'BASHPID=1; echo $((BASHPID+1)) > $TMPDIR/pa-x',
+            'OPTERR=1; echo $((OPTERR+1)) > $TMPDIR/pa-x',
+        )
+
+    def test_double_bracket_needs_plain_ends(self):
+        """A: the blocked rows of AC6."""
+        self.assertBlocked(
+            '"[[" -n x ; rm -rf /opt/data ; ]]',
+            '\\[[ -n x ; rm -rf /opt/data ; ]]',
+            "'[[' -n x ; rm -rf /opt/data ; ]]",
+            'if "[[" -n x ; rm -rf /opt/data ; ]]; then :; fi',
+            '! "[[" -n x ; rm -rf /opt/data ; ]]',
+            'zsh -c \'"[[" -n x ; rm -rf /opt/data ; ]]\'',
+            '[[ -n x ; rm -rf /opt/data ; ]]',
+            '[[ -n x & rm -rf /opt/data ]]',
+            '[[ -n x | rm -rf /opt/data ]]',
+            '[[ -n x |& rm -rf /opt/data ]]',
+            '[[ -n x ;; rm -rf /opt/data ]]',
+        )
+
+    def test_brace_option_of_declare_family_is_refused(self):
+        """B: the blocked rows of AC7."""
+        self.assertBlocked(
+            'declare {-i,} n',
+            'declare {-i,-x} n',
+            'declare {-n,} r=HOME',
+            'typeset {-i,} n',
+            'declare {+i,} n',
+            "declare {-i,} n; n='a[$(rm -rf /opt/data)]'",
+            'f() { local {-i,} n; }; f',
+        )
+
+    def test_subscript_in_name_operand_is_refused(self):
+        """C: the blocked rows of AC8."""
+        self.assertBlocked(
+            "read 'a[$(rm -rf /opt/data)]' <<< 1",
+            "read -r 'a[$(rm -rf /opt/data)]' <<< 1",
+            "read -a 'a[$(rm -rf /opt/data)]' <<< 1",
+            "read {x,'a[$(rm -rf /opt/data)]'} <<< 1",
+            "printf -v 'a[$(rm -rf /opt/data)]' %s 1",
+            "mapfile -t 'a[$(rm -rf /opt/data)]' < README.md",
+            "readarray 'a[$(rm -rf /opt/data)]' < README.md",
+            "getopts ab 'a[$(rm -rf /opt/data)]'",
+            "typeset 'a[$(rm -rf /opt/data)]'",
+            "declare -a 'a[$(rm -rf /opt/data)]'",
+            "readonly 'a[$(rm -rf /opt/data)]'",
+            "export 'a[$(rm -rf /opt/data)]'",
+            "f() { local 'a[$(rm -rf /opt/data)]'; }; f",
+            "x='a[$(rm -rf /opt/data)]'; read 'b[x]' <<< 1",
+            "x='a[$(rm -rf /opt/data)]'; printf -v 'b[x]' %s 1",
+        )
+
+    def test_v_operand_of_test_is_checked(self):
+        """D: the blocked rows of AC9."""
+        self.assertBlocked(
+            "test -v 'a[$(rm -rf /opt/data)]'",
+            "[ -v 'a[$(rm -rf /opt/data)]' ]",
+            "x='a[$(rm -rf /opt/data)]'; test -v 'b[x]'",
+            "x='a[$(rm -rf /opt/data)]'; [ -v 'b[x]' ]",
+            "x='a[$(rm -rf /opt/data)]'; [ -v $x ]",
+            'x=\'a[$(rm -rf /opt/data)]\'; test -v "$x"',
+            "x='a[$(rm -rf /opt/data)]'; [[ -v $x ]]",
+            '[ -v "$X" ]',
+            '[ ! -v "$X" ]',
+            'test -v "$X"',
+        )
+
+    def test_unset_brace_alternatives_are_checked(self):
+        """E: the blocked rows of AC10."""
+        self.assertBlocked(
+            "unset {x,'a[$(rm -rf /opt/data)]'}",
+            "unset -v {x,'a[$(rm -rf /opt/data)]'}",
+            "unset -- {x,'a[$(rm -rf /opt/data)]'}",
+            "unset x{,'[$(rm -rf /opt/data)]'}",
+            "unset {'a[$(rm -rf /opt/data)]',x}",
+            "command unset {x,'a[$(rm -rf /opt/data)]'}",
+            "rm -rf {x,'/opt/da ta'}",
+            "touch {x,'/opt/da ta'}",
+        )
+
+    def test_review_of_the_fix_bypasses_are_refused(self):
+        """Background review of the first fix commit: a nested brace list, brace-made
+        options, a -v made by an expansion, `in` that is no case head, BASHOPTS."""
+        self.assertBlocked(
+            "rm -rf {x,{'a b'},/opt/data}",
+            "shopt {-s,} extglob; rm -rf .@(git)",
+            "bash {-c,} 'rm -rf /opt/data'",
+            "bash {-O,} extglob -c 'rm -rf .@(git)'",
+            "test {-v,} 'a[$(rm -rf /opt/data)]'",
+            "o=-v; test $o 'a[$(rm -rf /opt/data)]'",
+            "zsh -c 'rm -rf in (.git|x)'",
+            "BASHOPTS=extglob bash -c 'rm -rf .@(git)'",
+            "export SHELLOPTS; bash -c true",
+            "zsh -c 'rm -rf [[ (.git|x)'",
+            "zsh -c 'rm -rf <<< [[ (.git|x)'",
+        )
+        self.assertAllowed("zsh -c 'for x in a; do case $x in (a) echo y;; esac; done'",
+                           '[ "$n" -ge 2 ]', '[ "$a" = "$b" ]', 'echo {a,b}x')
+
+    def test_fix_round1_review_rows(self):
+        """Review round 1 of PRD-063: an option held in a variable, [[ after a redirect or
+        glued to "", ( backslash-newline (, ksh extglob, zsh $= $^ $~ =cmd and -o names."""
+        self.assertBlocked(
+            "flags=-i; sed $flags s/a/b/ /opt/data/f",
+            "o=-fdx; git clean $o",
+            "o=-delete; find . $o",
+            "o=-c; bash $o 'rm -rf /opt/data'",
+            "o=-s; shopt $o extglob\nrm -rf .@(git)",
+            "o=-v; printf $o 'a[$(rm -rf /opt/data)]' 1",
+            "o=-l; HOME=/opt exec $o bash -c true",
+            'sed "$X" s/a/b/ README.md',
+            ">/dev/null [[ -n x || rm -rf /opt/data ]]",
+            "<<< x [[ -n x || rm -rf /opt/data ]]",
+            "time >/dev/null [[ -n x || rm -rf /opt/data ]]",
+            '[[""  -n x || rm -rf /opt/data ]]',
+            '[""[ -n x || rm -rf /opt/data ]]',
+            'time"" [[ -n x || rm -rf /opt/data ]]',
+            '{"" [[ -n x || rm -rf /opt/data ]]; }',
+            "x='a[$(rm -rf /opt/data)]'; (\\\n(x))",
+            "x='a[$(rm -rf /opt/data)]'; echo $(\\\n(x))",
+            "ksh -c 'rm -rf .@(git)'",
+            "ksh -c 'rm -rf .!(x)'",
+            "zsh -c 'd=/opt/data; rm -rf $=d'",
+            "zsh -c 'd=\"x /opt/data\"; rm -rf $=d'",
+            "zsh -c 'd=x; rm -rf $^d'",
+            "zsh -c 'x=.g*; rm -rf $~x'",
+            "zsh -c 'rm -rf =ls'",
+            "zsh -o extendedglob -c 'rm -rf .gi#t'",
+            "zsh -o braceccl -c 'rm -rf .gi{t}'",
+            "zsh --extendedglob -c 'rm -rf .gi#t'",
+            # background review of 34f20bd: split, empty and prefixed values, --x=$v, find --
+            "f='a -i'; sed $f s/a/b/ /opt/data/f",
+            "o='x -c'; sed y$o s/a/b/ /opt/data/f",
+            "o='. -delete'; find $o",
+            "export o={,-c}; bash $o 'rm -rf /opt/data'",
+            "for o in '-c' x; do bash $o 'rm -rf /opt/data'; done",
+            "e=; o=-c; bash $e$o 'rm -rf /opt/data'",
+            "e=; bash $e-c 'rm -rf /opt/data'",
+            "bash $!-c 'rm -rf /opt/data'",
+            "s=.bak; sed --in-place=$s s/a/b/ /opt/data/f",
+            "o=-delete; find -- . $o",
+        )
+        self.assertAllowed(
+            'n=3; sed -n "${n}p" README.md',
+            'f=README.md; sed -n 1p $f',
+            'd=$(mktemp -d); find "$d" -name x',
+            'rm -rf "$TMPDIR/pa-x"',
+            "ksh -c 'f() { echo hi; }; f'",
+            "zsh -o pipefail -c 'true'",
+            "zsh -c '[[ a == a ]] && echo y'",
+            '[[ -n x ]] > /dev/null',
+            'f=\'a -i\'; sed -n "$f" README.md',
+            'for f in docs/*.md; do sed -n 1p "$f"; done',
+            'read -r -p "GIT_$X" line',
+        )
+
+    def test_fix_round3_option_values(self):
+        """Review round 2 of PRD-063 (HIGH): only $n, "$n" or ${n} with no operator is
+        trusted, n a non-empty scalar with no blank, assigned where the reading shell sees it."""
+        self.assertBlocked(
+            'args=(-i s/a/b/ /opt/data/f); sed "${args[@]}"',
+            'a=(-delete); find . "${a[@]}"',
+            'del=1; find . ${del:+-delete}',
+            'inplace=1; sed ${inplace:+-i} s/a/b/ /opt/data/f',
+            'force=1; git clean ${force:+-fdx}',
+            'a=". -delete"; find $a',
+            'x=; find . $x-delete',
+            'o=x-delete; find . ${o#x}',
+            'o=xdelete; find . ${o/x/-}',
+            'o=x-delete; find . ${o:1}',
+            "o=x; bash <<'E'\nfind . $o-delete\nE",
+            "o=x; bash -c 'find . $o-delete'",
+            'false && o=x; find . $o-delete',
+            'find . "x${@}"',
+            'a=(x -delete); find . "y${a[@]}"',
+            'for f in *; do find . "$f"; done',
+            'for f in ?x; do find . "$f"; done',
+            'test -d x && for f in a; do :; done; find . $f-delete',
+            'false && o=x; find . "$o"-delete',
+            'false && o=x; d=$o-c; find . $d',
+        )
+        self.assertAllowed(
+            'f=README.md; sed -n 1p "$f"',
+            'd=$(mktemp -d); find "$d" -name x',
+            'n=3; sed -n "${n}p" README.md',
+            "export o=x; bash -c 'find . -name $o'",
+            'rm -rf ${TMPDIR:-/tmp}/pa-x',
+            'true && D=/tmp/x && rm -rf $D',
+            'test -d x && for f in a b; do git show HEAD:docs/$f; done',
+        )
+
+    def test_after_062_allowed_rows_stay_allowed(self):
+        """G1: rows 062 and earlier block stay blocked; the allowed rows of G1 and AC1-AC10."""
+        self.assertBlocked(
+            'f mktemp() { echo /opt/data; }; rm -rf "$(mktemp -d)"',
+            'nohup mktemp f() { echo /opt/data; }; rm -rf "$(mktemp -d)"',
+            'zsh -c \'f mktemp() { echo /opt/data; }; rm -rf "$(mktemp -d)"\'',
+            'bash --rcfile=$F -ic true',
+            'bash --rcfile',
+            'HOME=/opt zsh -c true',
+            'export HOME=/opt; zsh -c true',
+            '. ./env.sh; zsh -c true',
+            'export d=$(mktemp -d); bash -lc \'rm -rf "$d"\'',
+            'export d=$(mktemp -d); bash --rcfile x.sh -c \'rm -rf "$d"\'',
+            'IFS=7; rm -rf $(mktemp -d)',
+            '(( IFS=7 )); rm -rf $(mktemp -d)',
+            'b[IFS=7]=1; rm -rf $(mktemp -d)',
+            ': $((TMPDIR=5)); rm -rf $TMPDIR/x',
+            'let TMPDIR=5; rm -rf $TMPDIR/x',
+            'BASH_ENV=./x.sh bash -c true',
+            'declare -{i,x} n',
+            'declare -i n',
+            'declare -n r=HOME',
+            "unset 'a[$(rm -rf /opt/data)]'",
+            "unset -v 'a[$(rm -rf /opt/data)]'",
+            "unset -- 'a[$(rm -rf /opt/data)]'",
+            "command unset 'a[$(rm -rf /opt/data)]'",
+            "builtin unset 'a[$(rm -rf /opt/data)]'",
+            "x='a[$(rm -rf /opt/data)]'; [[ -v b[x] ]]",
+            "declare 'a[$(rm -rf /opt/data)]=1'",
+            'shopt -s extglob; rm -rf .@(git)',
+            "zsh -c 'setopt extendedglob; echo x'",
+            "zsh -c 'cat =(rm -rf /opt/data)'",
+            'bash -O cdable_vars -c true',
+            'bash -OO cdable_vars extglob -c true',
+            'HOME=/opt exec -l bash -c true',
+            'export HOME=/opt; exec -l bash -c true',
+            'command export CDPATH=/opt; cd data',
+            'echo $((BASHPID+1))',
+            'echo $\\\n(rm -rf /opt/data)',
+        )
+        self.assertAllowed(
+            'echo $((1<<3))',
+            'echo $((2==2)) > $TMPDIR/pa-x',
+            'i=1; echo $((i<=2)) > $TMPDIR/pa-x',
+            'rm -rf $(mktemp -d)',
+            'f() { echo hi; }; f',
+            '{ f() { echo hi; }; }; f',
+            "zsh -c 'f() { echo hi; }; f'",
+            'cd tools && rm -rf x',
+            'cd "$(mktemp -d)" && rm -rf x',
+            'grep -q CDPATH README.md',
+            'set -x; echo hi',
+            "bash -xc 'echo hi'",
+            'grep -q PS4 README.md',
+            'i=3; echo $((i+1)) > $TMPDIR/pa-x',
+            'rm -rf ${TMPDIR:-/tmp}/pa-x',
+            '[[ $a > b ]]',
+            's=hello; echo ${s:1:2} > $TMPDIR/pa-x',
+            '[ "$x" -eq 1 ]',
+            "bash --rcfile x -c 'grep -q x README.md'",
+            "bash --init-file=x -c 'grep -q x README.md'",
+            'HOME=/opt bash -c true',
+            "bash -lc 'echo hi'",
+            "bash -lc 'echo a'; bash -ic 'echo b'",
+            "HOME=$TMPDIR/h python3 -c 'print(1)'",
+            'unset CDPATH',
+            "bash -O extglob -c 'grep -q x README.md'",
+            '[[ -n x && -n y ]]',
+            'time [[ -n x ]]',
+            'declare -x n=1',
+            'read -r line < README.md',
+            'unset x',
+            "unset 'a[1]'",
+            "bash -O extglob -c 'f() { echo hi; }; f'",
+            "bash -O extglob -c 'a=(1 2); echo ${a[0]}'",
+            "bash -O extglob -c 'echo a && (echo b)'",
+            "zsh -c 'f () { echo hi; }; f'",
+            "zsh -c 'a=(1 2); echo $a'",
+            "zsh -c '(cd tools && ls)'",
+            "zsh -c 'echo a && (echo b)'",
+            "zsh -c 'diff <(echo a) <(echo b)'",
+            "zsh -c 'case x in (x) echo y;; esac'",
+            'echo a \\\n b',
+            'echo "a\\\nb"',
+            "echo '$\\\n(x)'",
+            "cat <<'E'\n$\\\n(x)\nE",
+            "bash -OO extglob extglob -c 'grep -q x README.md'",
+            "bash -Oo extglob pipefail -c 'grep -q x README.md'",
+            "bash -oO pipefail extglob -c 'grep -q x README.md'",
+            '"exec" bash -c true',
+            'HOME=/opt "exec" bash -c true',
+            'command unset CDPATH',
+            'command unset -v CDPATH',
+            'command unset PS4',
+            'i=1; echo $((i+1)) > $TMPDIR/pa-x',
+            '[[ -n x || -n y ]]',
+            '[[ ( -n x ) && -n y ]]',
+            'if [[ -n x ]]; then echo y; fi',
+            '[[ x == "]]" ]] && echo y',
+            'declare -r n=1',
+            'declare x=1',
+            'read -a arr <<< "a b"',
+            'printf -v x %s 1',
+            'mapfile -t lines < README.md',
+            'getopts ab opt',
+            '[ -v HOME ]',
+            'test -v PATH',
+            '[[ -v HOME ]]',
+            "test -v 'a[1]'",
+            'n=HOME; [ -v "$n" ]',
+            '[ -n "$x" ]',
+            'unset -v x y',
+            'unset {x,y}',
+            'echo {x,y}',
+            "echo '{x, y}'",
+            'echo "{x,\'a b\'}"',
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

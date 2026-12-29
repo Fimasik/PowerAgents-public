@@ -114,7 +114,19 @@ anything but a local path inside the repo or a temp dir, package installs and ru
 `declare -i`, an assignment inside arithmetic (`$(( ))`, `$[ ]`, a `${s:offset}` or
 `${a[sub]}`), arithmetic that reads a name not assigned once at the top to plain digits (so
 `[[ $? -eq 0 ]]` and `[[ "$n" -ge 2 ]]` are refused: write `[ "$n" -ge 2 ]`), `${!name}`,
-`bash -O NAME` (except `extglob`), `exec -a`/`exec -l` before a shell, a
+`bash -O NAME` (except `extglob`; each `O` of a cluster such as `-OO` names its own
+option), a `(` glued to a word in `-O extglob` or zsh text (`@(`, `.@(git)`, `.g(i)t`; in zsh also
+one that opens a word after the command, `rm (.git|x)`), a `$` right before a
+backslash-newline, `exec -a`/`exec -l` before a shell (also a quoted `"exec"` or `\exec`), a
+quoted `"[["` or `"]]"` and `;`, `&` or `|` inside `[[ ]]`, an `-i` or `-n` option of the
+declare family made by a brace list (`{-i,}`), a subscript in a name operand of `read`,
+`printf -v`, `mapfile`, `getopts` or the declare family, a `test -v`/`[ -v` operand with an
+untrusted subscript or expansion, a brace list with a quoted or expanded part
+(`{x,'a b'}`) or one that makes an option word (`bash {-c,}`), an option held in a
+variable (`o=-c; bash $o`), `[[` after a redirect, `(` before a backslash-newline, `@(` in
+ksh text, zsh `$=x`/`$~x`/`=cmd` and zsh `-o` names beyond pipefail, errexit, nounset and
+xtrace, assigning `BASHOPTS` or
+`SHELLOPTS`, a
 function definition with several names (also behind a wrapper), assigning `CDPATH`, `PS4`
 (or `PS0`-`PS2`, `PROMPT_COMMAND`), `BASH_ENV` or `ZDOTDIR`, a `--rcfile`/`--init-file`
 file that is not a trusted script, and a login or interactive shell (`-l`, `-i`) after

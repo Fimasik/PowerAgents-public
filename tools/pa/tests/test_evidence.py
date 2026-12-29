@@ -427,6 +427,20 @@ class RunTimeoutTest(unittest.TestCase):
                              "sleep 60", d)
         self.assertEqual(rc2, 124)
         self.assertLess(time.time() - start, 20, "run waited for the escaped child")
+        # a check prd.py verify started (its own session) ends with the timed-out verify
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mod, "TIMEOUT", 2):
+            sh(d, "git", "init", "-q")
+            check = '{"id": "AC1", "ac": "a", "timeout_s": 100, "cmd": "sleep 60 & echo $! > nested.pid; wait"}'
+            text = PRD.replace(PRD[PRD.index('{"checks"'):PRD.index("]}") + 2],
+                               '{"checks": [%s]}' % check)
+            Path(d, "001_t.md").write_text(text)
+            rc3, out3 = mod.run("%s %s verify 001_t.md --root %s" % (
+                sys.executable, SCRIPT.parent / "prd.py", d), d)
+            time.sleep(0.5)
+            nested = int(Path(d, "nested.pid").read_text().strip())
+        self.assertEqual(rc3, 124, out3)
+        with self.assertRaises(ProcessLookupError, msg="verify's check outlived the timeout"):
+            os.kill(nested, 0)
         time.sleep(0.5)
         with self.assertRaises(ProcessLookupError, msg="the command's child outlived it"):
             os.kill(pid, 0)

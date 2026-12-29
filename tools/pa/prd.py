@@ -481,6 +481,8 @@ def _program_env(name):
         return "changes where cd goes"
     if name in PROMPT_ENV:
         return "a prompt the shell expands can run commands"
+    if name in ("BASHOPTS", "SHELLOPTS"):  # a starting bash reads them: extglob, and more
+        return "sets shell options the gate does not model"
     return None
 
 
@@ -545,6 +547,7 @@ class Word(object):
     def __init__(self):
         self.parts = []
         self.brace = False
+        self.dq = set()  # indices of the expansion parts inside double quotes
 
     def add(self, text, quoted):
         if self.parts and self.parts[-1][0] == "lit" and self.parts[-1][2] == quoted:
@@ -625,6 +628,8 @@ def _substitution(text, i):
             raise Unparseable("unbalanced backtick")
         inner = re.sub(r"\\([`$\\])", r"\1", text[i + 1:j])
         part, end = ("sub", inner), j + 1
+    elif text.startswith("$(\\\n", i):
+        raise Unparseable("$( before a backslash-newline")  # bash joins: $(\<nl>( is $((
     elif text.startswith("$((", i):
         end = _closing(text, i + 2, "(", ")")
         inner = text[i + 2:end - 1]
@@ -657,6 +662,8 @@ def _dollar(text, i, quoted=False):
     quotes or a heredoc body a `$` before a quote is a literal `$`. A ${name[sub]} subscript
     and a ${name:offset:length} offset are arithmetic: ('arith', text) parts follow the var."""
     nxt = text[i + 1] if i + 1 < len(text) else ""
+    if text.startswith("\\\n", i + 1):  # bash joins the lines first: "$\<nl>(cmd)" is $(cmd)
+        raise Unparseable("a $ before a backslash-newline")
     if nxt in ("'", '"'):
         if quoted:
             return [], i + 1
@@ -666,6 +673,8 @@ def _dollar(text, i, quoted=False):
     if nxt == "{":
         end = _closing(text, i + 2, "{", "}")
         inner = text[i + 2:end - 1]
+        if "$\\\n" in inner:
+            raise Unparseable("a $ before a backslash-newline")
         m = VARFORM.match(inner)
         if not m:
             head = re.match(r"^[#!]?([A-Za-z_][A-Za-z0-9_]*)", inner)
@@ -732,14 +741,79 @@ def _body_subs(body):
     return [p[1] for p in _body_parts(body) if p[0] == "sub"]
 
 
-def _lex(text):
-    """Tokens: ('op', str) | ('word', Word) | ('doc', Doc)."""
+def _glob_paren(toks, word, text, i, mode):
+    """Refuse a `(` at text[i] that bash -O extglob or zsh reads as a glob (F1): one glued to
+    the end of a word (.@(git), .g(i)t), and in zsh one that opens a word after the command
+    word ((.git|x)). Allowed: NAME() and NAME (), NAME=( and NAME+=(, a subshell at the
+    start of a command, a case pattern after `in` and a `(` inside [[ ]]."""
+    if word is not None:
+        lit = word.literal()
+        if lit is not None and not word.quoted() and (
+                (NAME.match(lit) and text.startswith("()", i)) or
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\+?=", lit)):
+            return
+        raise Unparseable("a ( glued to a word in %s text: a glob" % mode)
+    if mode != "zsh" or text.startswith("()", i):
+        return
+    lits = _cmd_lits(toks)
+    head = 0
+    while head < len(lits) and lits[head] in ("do", "then", "else", "{"):
+        head += 1
+    if all(x in KEYWORDS + OPENERS + CLOSERS + ("time",) for x in lits) or (
+            len(lits) == head + 3 and lits[head] == "case" and lits[-1] == "in"):
+        return  # a case pattern follows `case WORD in`
+    if _in_test(lits):
+        return
+    raise Unparseable("a ( that opens a word after the command word in zsh text: a glob")
+
+
+def _zsh_flag(text, i, paren):
+    """zsh reads $=x (split), $^x (rc expand) and $~x (glob) as flags on the expansion."""
+    if paren == "zsh" and text[i + 1:i + 2] in ("=", "^", "~") and i + 1 < len(text):
+        raise Unparseable("$%s in zsh text: splits or globs the value" % text[i + 1])
+
+
+def _cmd_lits(toks):
+    """The words of the command being lexed (since the last separator), as unquoted
+    literals (None for a quoted or expanded word); a redirect target is no command word."""
+    words = []
+    for k in range(len(toks) - 1, -1, -1):
+        kind, t = toks[k]
+        if kind == "op" and t in SEPARATORS:
+            break
+        if kind == "word" and not (k and toks[k - 1][0] == "op" and toks[k - 1][1] in REDIRECTS):
+            words.insert(0, t)  # `<<< [[` opens nothing
+    return [None if w.quoted() else w.literal() for w in words]
+
+
+def _in_test(lits):
+    """True inside an open [[ ]] whose [[ is the command word."""
+    if "[[" not in lits:
+        return False
+    at = lits.index("[[")
+    return all(x in KEYWORDS + ("time",) for x in lits[:at]) and "]]" not in lits[at:]
+
+
+def _lex(text, paren=None):
+    """Tokens: ('op', str) | ('word', Word) | ('doc', Doc). paren: 'extglob' or 'zsh' when
+    the text runs with globs that a ( starts (F1)."""
     toks, word, docs, want, i, n = [], None, [], None, 0, len(text)
 
     def end():
         nonlocal word, want
         if word is None:
             return
+        # bash splits words first, then expands their unquoted {a,b} lists: a list with a
+        # quoted or expanded part ({x,'a b'}, x{,'[i]'}) is one the gate cannot split (E)
+        plain = "".join(p[1] if p[0] == "lit" and not p[2] else "\x02" for p in word.parts)
+        for s in [m.start() for m in re.finditer(r"\{", plain)]:  # nested lists too
+            span = plain[s:plain.rfind("}") + 1]
+            if "\x02" in span and ("," in span or ".." in span):
+                raise Unparseable("a brace list with a quoted or expanded part")
+        first = word.parts[0] if word.parts else ("", "", True)
+        if paren == "zsh" and first[0] == "lit" and not first[2] and first[1][:1] == "=" and (
+                len(first[1]) > 1 or len(word.parts) > 1) and not _in_test(_cmd_lits(toks)):
+            raise Unparseable("a word that starts with = in zsh text: =cmd is a path")
         if want:
             delim = word.literal()
             if delim is None or not NAME.match(delim.strip("\"'")):
@@ -800,6 +874,7 @@ def _lex(text):
             i = j + 1
         elif c == '"':
             w = cur()
+            before = list(w.parts)
             i += 1
             while True:
                 if i >= n:
@@ -816,22 +891,26 @@ def _lex(text):
                     i += 2
                 elif d == "`" or text.startswith("$(", i):
                     part, i = _substitution(text, i)
+                    w.dq.add(len(w.parts))
                     w.parts.append(part)
                 elif d == "$":
+                    _zsh_flag(text, i, paren)
                     parts, i = _dollar(text, i, quoted=True)
                     if parts:
+                        w.dq.update(range(len(w.parts), len(w.parts) + len(parts)))
                         w.parts += parts
                     else:
                         w.add("$", True)
                 else:
                     w.add(d, True)
                     i += 1
-            if not w.parts:
+            if w.parts == before:  # "" quotes the word wherever it stands: [""[ is no [[
                 w.add("", True)
         elif c == "`" or text.startswith("$(", i):
             part, i = _substitution(text, i)
             cur().parts.append(part)
         elif c == "$":
+            _zsh_flag(text, i, paren)
             parts, i = _dollar(text, i)
             if parts:
                 cur().parts += parts
@@ -845,6 +924,8 @@ def _lex(text):
             toks.append(("word", w))
             i = j
         elif c in OP_CHARS:
+            if paren and c == "(" and not text.startswith("((", i):
+                _glob_paren(toks, word, text, i, paren)
             if word is not None and c in "<>":
                 lit = word.literal()
                 if lit is not None and not word.quoted() and lit.isdigit():
@@ -853,8 +934,8 @@ def _lex(text):
                     raise Unparseable("{var} redirect")
             end()
             op = next(o for o in OPERATORS + list(OP_CHARS) if text.startswith(o, i))
-            if op == "(" and text.startswith("((", i):
-                raise Unparseable("(( arithmetic command")
+            if op == "(" and (text.startswith("((", i) or text.startswith("(\\\n", i)):
+                raise Unparseable("(( arithmetic command")  # bash joins (\<nl>( first
             toks.append(("op", op))
             i += len(op)
             if op in ("<<", "<<-"):
@@ -928,16 +1009,20 @@ def _parse(tokens):
             cmd = Cmd(pipe, piped)
             cmd.cond, cmd.nested = cond, bool(parens or blocks)
             cmd.lst, cmd.ors = lst, ors
-        if kind == "word" and tok.literal() == "[[" and all(
+        # a quoted "[[" is an ordinary command name: only a plain [[ opens a test, and only
+        # a plain ]] ends it (A)
+        if kind == "word" and tok.literal() == "[[" and not tok.quoted() and not cmd.redirs and all(
                 w.literal() in KEYWORDS + ("time",) and not w.quoted() for w in cmd.words):
             cmd.words.append(tok)
             i += 1
-            while i < len(tokens) and not (tokens[i][0] == "word"
+            while i < len(tokens) and not (tokens[i][0] == "word" and not tokens[i][1].quoted()
                                            and tokens[i][1].literal() == "]]"):
                 k, t = tokens[i]
                 if k == "op":
                     if t == "\n":
                         raise Unparseable("newline inside [[ ]]")
+                    if t in SEPARATORS and t not in ("&&", "||", "(", ")"):
+                        raise Unparseable("%s inside [[ ]]" % t)
                     w = Word()
                     w.add(t, True)
                     t = w
@@ -1083,6 +1168,11 @@ class Scope(object):
         self.ran, self.written = [], set()
         self.assigned = set()  # names the text of a nested shell (or its parents) assigns
         self.ints = set()  # names assigned once, unconditionally at the top, plain digits
+        self.paren = None  # 'extglob' or 'zsh': the text's globs start with ( (F1)
+        self.plain_names = set()  # like ints, assigned a plain name literal: -v may read it
+        self.no_opt = {}  # name -> _opt_level of its one value: never an option word
+        self.opt_exported = set()  # the no_opt names a child shell inherits
+        self.opt_lst = {}  # like safe_lst: the and-or list a no_opt name is limited to
         tracked, common = _repo_info(real)
         self.tracked = {_canon(t) for t in tracked}
         allow = os.environ.get("PA_APPROVED_CHECKS")
@@ -1102,7 +1192,15 @@ class Scope(object):
         inner.exported = {} if clean_env else {k: v for k, v in self.exported.items()
                                                if k not in assigned}
         inner.safe = dict(inner.exported)
+        inner.no_opt = {} if clean_env else {  # unexported names are empty there
+            k: v for k, v in self.no_opt.items() if k in self.opt_exported and k not in assigned}
+        inner.opt_lst = {}
         for key, value in prefix:
+            level = None if value is None or key in assigned else _opt_level(value, self, True)
+            if level:
+                inner.no_opt[key] = level
+            else:
+                inner.no_opt.pop(key, None)
             paths = None if value is None else self.base_paths(value)
             if key not in assigned and paths is not None:
                 inner.safe[key] = paths
@@ -1110,6 +1208,8 @@ class Scope(object):
                 inner.safe.pop(key, None)
         inner.safe_lst = {}
         inner.ints = set()  # the child reads them from its environment, not from us
+        inner.paren = None  # set by _nested_shell for the shell that reads the text
+        inner.plain_names = set()
         return inner
 
     def base_paths(self, value):
@@ -1612,7 +1712,7 @@ def _prepass(cmds, counts, unsets=None):
                     done.add(id(w))
                     if first == "unset" and unsets is not None:
                         unsets[x] = unsets.get(x, 0) + 1
-        _prepass_behind(c.words, done, bump)
+        _prepass_behind(c.words, done, bump, unsets)
         if first == "eval":
             try:
                 text = " ".join(w.literal() for w in _eval_args(c.words[1:], lambda r: 0))
@@ -1641,11 +1741,12 @@ NAME_SETTERS = ("read", "export", "local", "declare", "typeset", "readonly", "un
                 "getopts", "mapfile", "readarray", "printf")
 
 
-def _prepass_behind(words, done, bump):
+def _prepass_behind(words, done, bump, unsets=None):
     """Count what the first reading of _prepass misses: a setter builtin behind keywords or
     wrappers, behind its options or with a quoted or expanded name word (counted by its
     text before the first expansion), and env assignments behind a wrapper. Each such name
-    counts twice: it is never trusted (`nohup export d=...` sets nothing at run time)."""
+    counts twice: it is never trusted (`nohup export d=...` sets nothing at run time). An
+    unset counts in `unsets` too: `command unset CDPATH` assigns no value, like plain unset."""
     once = bump
 
     def bump(name):
@@ -1693,6 +1794,8 @@ def _prepass_behind(words, done, bump):
                     m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*", head)
                     if m:
                         bump(m.group(0))
+                        if base == "unset" and unsets is not None:
+                            unsets[m.group(0)] = unsets.get(m.group(0), 0) + 2
         return
 
 
@@ -1829,7 +1932,8 @@ ARITH_NAME = re.compile(r"\$\{(#?)([A-Za-z_][A-Za-z0-9_]*)\}|\$?()([A-Za-z_][A-Z
 BASH_OWN = ("_", "REPLY", "OPTARG", "OPTIND", "OLDPWD", "PWD", "FUNCNAME", "PIPESTATUS",
             "MAPFILE", "COPROC", "DIRSTACK", "GROUPS", "LINENO", "RANDOM", "SRANDOM", "SECONDS",
             "HISTCMD", "PPID", "SHLVL", "UID", "EUID", "HOSTNAME", "HOSTTYPE", "OSTYPE",
-            "MACHTYPE", "EPOCHSECONDS", "EPOCHREALTIME", "COLUMNS", "LINES")
+            "MACHTYPE", "EPOCHSECONDS", "EPOCHREALTIME", "COLUMNS", "LINES", "BASHPID",
+            "OPTERR")
 ARITH_TESTS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")  # [[ ]] reads their operands so
 
 
@@ -1888,7 +1992,8 @@ def _subscript_text(w):
 def _arith_texts(c, name, args):
     """Every arithmetic text of a command (D1): $(( )) and ${...} parts of its words, its
     redirect targets and unquoted heredoc bodies; the operands of [[ -eq ]] and the rest;
-    the subscript of an unset or [[ -v ]] operand. None stands for text the gate cannot read."""
+    the subscript of an unset operand (each {a,b} alternative too). None stands for text
+    the gate cannot read. The -v operands of [[, test and [ are read by _v_problems."""
     texts = [p[1] for w in c.words + [t for _, t in c.redirs if isinstance(t, Word)]
              for p in w.parts if p[0] == "arith"]
     for op, t in c.redirs:
@@ -1901,11 +2006,138 @@ def _arith_texts(c, name, args):
         for k, w in enumerate(words):
             if w.literal() in ARITH_TESTS:
                 texts += [_arith_word(x) for x in words[max(0, k - 1):k] + words[k + 1:k + 2]]
-            elif w.literal() == "-v" and k + 1 < len(words):
-                texts.append(_subscript_text(words[k + 1]))
     if name == "unset":
-        texts += [_subscript_text(x) for x in _operands(args)]
+        for x in _operands(args):
+            if not x.brace:
+                texts.append(_subscript_text(x))
+                continue
+            for alt in _braces(x.literal()):  # unset {x,a[i]} unsets both (E)
+                w = Word()
+                w.add(alt, False)
+                texts.append(_subscript_text(w))
     return texts
+
+
+# commands whose rules key on an option: an option held in a variable must not pass them
+OPTION_KEYED = ("rm", "unlink", "sed", "perl", "git", "find", "chmod", "chown", "chgrp",
+                "shopt", "set", "setopt", "declare", "typeset", "local", "printf", "read",
+                "mapfile", "readarray", "getopts")  # test and [: _v_problems
+
+
+def _maybe_option(w, scope):
+    """True when a word with an expansion may expand to a field that starts with - or +
+    (an option a rule keys on). See _opt_level."""
+    return w.literal() is None and _opt_level(w, scope) is None
+
+
+def _opt_level(w, scope, value=False):
+    """How sure the gate is that a word never gives an option field: 'clean' (one field,
+    non-empty, no blank or glob character, no leading - or +), 'lead' (non-empty, no
+    leading - or +, but it may split or glob when used unquoted) or None. Clean parts:
+    $# $? $$, an unassigned $TMPDIR/$HOME/$PWD that resolves to a path, $(mktemp), <( ),
+    a name in scope.no_opt at its level. As an argument (value False) an unquoted part
+    must be clean and IFS never assigned; a quoted part must be at least 'lead' when it
+    starts the word, and is free after it. A value (value True) is read as text: its
+    level is the lowest of its parts, quoted or not."""
+    lit = w.literal()
+    if lit is not None:
+        if _clean_text(lit):
+            return "clean"
+        return "lead" if lit and lit[:1] not in ("-", "+", "*", "?", "[") else None  # * -> -c
+    ifs = scope.counts.get("IFS") or "IFS" in scope.assigned or \
+        "IFS" in scope.flags.get("names", ())
+    level, started = "clean", False
+    for k, p in enumerate(w.parts):
+        if p[0] == "lit":
+            if p[1] == "":
+                continue
+            if not started and p[1][:1] in ("-", "+") + (("*", "?", "[") if value else ()):
+                return None  # --in-place=$x is an option too; a value may glob to -c
+            if value and re.search(r"[\s*?\[]", p[1]):
+                level = "lead"
+            started = True
+            continue
+        part = _part_level(p, scope)
+        maybe_empty = bool(part) and part.endswith("?")  # never starts the word
+        part = part.rstrip("?") if part else part
+        if not value and k in w.dq:
+            if not started and part is None:
+                return None
+            if p[0] == "var" and (p[1] in ("@", "*") or (not p[2] and p[3] is None)):
+                return None  # "x$@", "x${a[@]}": more fields, the next one may be -c
+            started = started or not maybe_empty
+            continue
+        if part is None or (not value and (part != "clean" or ifs)):
+            return None
+        if part == "lead":
+            level = "lead"
+        started = started or not maybe_empty
+    return level if started else None
+
+
+def _part_level(p, scope):
+    """The level of one expansion part (see _opt_level)."""
+    if p[0] == "var":
+        n = p[1]
+        if not p[2]:  # ${n:+-x}, ${n#x}, ${n/x/-}, ${a[@]}: only a plain $n or ${n}
+            if p[3] is None or not _clean_text(p[3]):
+                return None
+            p = (p[0], n, True, None)  # ${n:-/tmp}: n's own value or a clean default
+        if n in ("#", "?", "$"):
+            return "clean"
+        if n in scope.assigned or scope.flags.get("unseen") or \
+                n in scope.flags.get("names", ()):
+            return None
+        if n in scope.no_opt and scope.counts.get(n) == 1:
+            if scope.opt_lst.get(n) is None or (scope.opt_lst[n] == scope.lst and
+                                                not scope.ors):
+                return scope.no_opt[n]
+            return scope.no_opt[n] + "?"  # it may not have run: its value or empty
+        one = Word()
+        one.parts = [p]
+        return "clean" if not scope.counts.get(n) and scope.resolve(one) else None
+    if p[0] == "psub":
+        return "clean"
+    if p[0] == "sub":
+        one = Word()
+        one.parts = [p]
+        return "clean" if scope.resolve(one) else None
+    return None
+
+
+def _clean_text(text):
+    """A value that, used unquoted, gives one field that is no option: non-empty, no
+    blank or glob character, no leading - or +."""
+    return bool(text) and text[:1] not in ("-", "+") and not re.search(r"[\s*?\[]", text)
+
+
+def _v_problems(c, name, args, scope):
+    """Why a -v operand of [[, test or [ is refused (D): its subscript is arithmetic, and
+    an operand with an expansion names a variable the gate cannot read, unless it is a
+    trusted name: $n, "$n" or ${n}, with n assigned once, unconditionally at the top, to a
+    plain name literal, and no setter unseen."""
+    start = next((k for k, w in enumerate(c.words)
+                  if w.literal() == "[[" and not w.quoted()), None)
+    words = c.words[start + 1:] if start is not None else (
+        args if name in ("test", "[") else [])
+    out = []
+    for k, w in enumerate(words[:-1]):
+        if w.literal() is not None and w.literal() != "-v":
+            continue  # an expansion may be -v too: `o=-v; test $o 'a[...]'`
+        x = words[k + 1]
+        if x.literal() is not None:
+            problem = _arith_problem(_subscript_text(x), scope)
+            if problem:
+                out.append(problem)
+            continue
+        var = x.parts[0] if len(x.parts) == 1 and x.parts[0][0] == "var" else None
+        n = var[1] if var and var[2] else None
+        if not (n in scope.plain_names and scope.counts.get(n) == 1 and
+                not scope.flags.get("unseen") and n not in scope.flags.get("names", ()) and
+                n not in scope.assigned):
+            out.append("-v of a name built from an expansion: only a name assigned once, "
+                       "unconditionally at the top, to a plain name is trusted")
+    return out
 
 
 # a function with one of these names changes what the gate reads the command as
@@ -1918,7 +2150,7 @@ FUNC_SHADOWED = ("mktemp", "cd", "pushd", "popd", "pwd", "rm", "unlink", "eval",
 def _analyse(cmd, scope, depth):
     if depth > 8:
         raise Unparseable("nesting deeper than 8")
-    cmds = _parse(_lex(cmd))
+    cmds = _parse(_lex(cmd, scope.paren))
     reasons = []
     add = reasons.append
     if any(_sets_tmpdir(c.words) for c in cmds):
@@ -1947,12 +2179,29 @@ def _analyse(cmd, scope, depth):
                 for inner in _body_subs(target.body):
                     reasons.extend(_analyse(inner, scope, depth + 1))
         name, word, args, xargs = _command(c.words, scope, add)
+        if any(alt[:1] in ("-", "+") for w in args if w.brace for alt in _braces(
+                "".join(p[1] for p in w.parts if p[0] == "lit"))):
+            add("a brace list that makes an option word ({-c,}, {-i,}): the gate reads "
+                "options from the literal")
+        before = args if name == "find" else args[:next(  # find reads past --
+            (k for k, w in enumerate(args) if w.literal() == "--"), len(args))]
+        if (name in OPTION_KEYED or name in SHELLS or name in WRITERS) and name != "printf" \
+                and any(_maybe_option(w, scope) for w in before):
+            add("%s with a word whose value may be an option (-c, -i, -delete): the gate "
+                "reads options from the literal" % name)
+        if name == "printf" and len(args) > 1 and _maybe_option(args[0], scope):
+            key = _name_head(args[1])[0].partition("=")[0]  # its name if args[0] is -v
+            if args[1].literal() is None or "[" in key or _program_env(key) or \
+                    key == "GLOBIGNORE":
+                add("printf with a first word that may be -v before %s: the gate reads "
+                    "options from the literal" % (key or "an expansion"))
         if name == "let":
             add("let: arithmetic that assigns a variable")
         for text in _arith_texts(c, name, args):
             problem = _arith_problem(text, scope)
             if problem:
                 add(problem)
+        add_all(add, _v_problems(c, name, args, scope))
         if name in UNSEEN_SETTERS or (name == "printf" and args and (
                 any(x.startswith("-v") for x in _lits(args)) or args[0].literal() is None
                 or args[0].brace or args[0].glob()) and (
@@ -1971,6 +2220,16 @@ def _analyse(cmd, scope, depth):
             add("a function named %s: changes what the gate reads that command as" % name)
         if name == "alias":
             add("alias: changes what a command name runs")
+        lits = [None if w.quoted() else w.literal() for w in c.words[:3]]
+        if depth == 0 and len(c.words) > 3 and lits[0] == "for" and lits[2] == "in" and \
+                lits[1] and scope.counts.get(lits[1]) == 1 and \
+                not any(w.brace or w.literal() is None for w in c.words[3:]):
+            levels = {_opt_level(w, scope, True) for w in c.words[3:]}
+            if None not in levels:  # for f in a.md docs/*.md: never an option word
+                scope.no_opt[lits[1]] = "lead" if "lead" in levels else "clean"
+                # in the background or a pipe it never runs here; after && or || maybe not
+                scope.opt_lst[lits[1]] = -1 if (c.bg or c.piped or c.after in (
+                    "|", "|&", "&")) else (c.lst if c.cond or c.ors else None)
         if c.top() and depth == 0 and c.words and all(w.assignment() for w in c.words):
             for w in c.words:  # a plain top-level assignment: maybe a variable we can trust
                 key, value = w.assignment()
@@ -1978,6 +2237,14 @@ def _analyse(cmd, scope, depth):
                         key not in BASH_OWN and not key.startswith("BASH_") and \
                         re.fullmatch(r"[0-9]+", value.literal() or ""):
                     scope.ints.add(key)  # arithmetic may read it (D5)
+                if scope.counts.get(key, 0) == 1 and not c.cond and \
+                        key not in BASH_OWN and not key.startswith("BASH_") and \
+                        NAME.match(value.literal() or ""):
+                    scope.plain_names.add(key)  # a -v operand may read it (D)
+                level = _opt_level(value, scope, True)
+                if scope.counts.get(key, 0) == 1 and key not in BASH_OWN and level:
+                    scope.no_opt[key] = level  # never an option word
+                    scope.opt_lst[key] = c.lst if c.cond else None  # `false && o=x`: empty
                 if scope.counts.get(key, 0) == 1:
                     paths = scope.base_paths(value)
                     if paths is not None:
@@ -1992,7 +2259,9 @@ def _analyse(cmd, scope, depth):
                             re.match(r"^[A-Za-z_][A-Za-z0-9_]*$|^$", head):
                         raise Unparseable("a name built from an expansion in %s" % name)
                     if name == "unset":
-                        continue
+                        continue  # its subscripts are arithmetic: see _arith_texts
+                    if "[" in head.partition("=")[0]:  # bash reads the subscript as arithmetic
+                        add("a subscript in a name operand of %s: evaluated as arithmetic" % name)
                     m = ASSIGN.match(head)
                     if m and (m.group(2) or m.group(3)):
                         raise Unparseable("array or += assignment in %s" % name)
@@ -2001,11 +2270,14 @@ def _analyse(cmd, scope, depth):
                         add("%s assigned: %s" % (key, _program_env(key)))
                     elif key == "GLOBIGNORE":
                         add("GLOBIGNORE assigned: changes globbing the gate does not model")
+            # every alternative of a {a,b} list is an option word too: {-i,} is -i (B)
+            opts = [alt for w, x in zip(args, _lits(args)) for alt in (
+                _braces(x) if w.brace else [x])]
             if name in ("declare", "typeset", "local") and any(
-                    x.startswith("-") and "n" in x for x in _lits(args)):
+                    x.startswith("-") and "n" in x for x in opts):
                 add("%s -n: a name reference the gate does not model" % name)
             if name in ("declare", "typeset", "local") and any(
-                    x[:1] in ("-", "+") and "i" in x[1:] for x in _lits(args)):
+                    x[:1] in ("-", "+") and "i" in x[1:] for x in opts):
                 add("%s -i: every later assignment to the name is arithmetic" % name)
         if name == "shopt" and any(x.startswith("-") and "s" in x for x in _lits(args)):
             add("shopt -s: changes globbing the gate does not model")
@@ -2014,6 +2286,12 @@ def _analyse(cmd, scope, depth):
         if name == "export" and c.top() and depth == 0:
             for w in args:
                 a = w.assignment()
+                level = _opt_level(a[1], scope, True) if a and not w.brace else None
+                if level and scope.counts.get(a[0], 0) == 1 and a[0] not in BASH_OWN:
+                    scope.no_opt[a[0]] = level
+                    scope.opt_lst[a[0]] = c.lst if c.cond else None
+                    if not c.cond and not any(x.startswith("-") for x in _lits(args)):
+                        scope.opt_exported.add(a[0])
                 if a and scope.counts.get(a[0], 0) == 1:
                     paths = scope.base_paths(a[1])
                     if paths is not None:
@@ -2033,7 +2311,7 @@ def _analyse(cmd, scope, depth):
     return reasons
 
 
-def _nested_shell(text, c, scope, depth, outer=()):
+def _nested_shell(text, c, scope, depth, outer=(), paren=None):
     """Analyse text a child shell runs (-c, a heredoc or a here-string). A prefix
     assignment is not trusted for a name in `outer`: the outer shell expands those in an
     unquoted heredoc body, and bash does not read the command's own prefix then."""
@@ -2049,7 +2327,9 @@ def _nested_shell(text, c, scope, depth, outer=()):
             clean_env = True  # env -i, exec -c, --env-file: a wrapper may change the env
     if clean_env:
         prefix = []
-    return _analyse(text, scope.child(text, prefix, clean_env), depth + 1)
+    inner = scope.child(text, prefix, clean_env)
+    inner.paren = paren
+    return _analyse(text, inner, depth + 1)
 
 
 MARK = "\x01"  # marks an outer expansion in a heredoc body for _marks_expanding
@@ -2146,7 +2426,7 @@ def _plain_outer(text, scope):
     return paths is not None and plain(paths)
 
 
-def _shell_input(c, scope, add, depth, name):
+def _shell_input(c, scope, add, depth, name, paren=None):
     """A shell without -c or a script reads stdin: only a heredoc or here-string is read."""
     fed = [t for op, t in c.redirs if op in ("<<", "<<-", "<<<")]
     if c.piped or not fed or any(op == "<" for op, _ in c.redirs):
@@ -2157,13 +2437,13 @@ def _shell_input(c, scope, add, depth, name):
             body, outer = t.body or "", set()
             if not t.quoted:
                 body, outer = _heredoc_text(body, lambda x: _plain_outer(x, scope))
-            add_all(add, _nested_shell(body, c, scope, depth, outer))
+            add_all(add, _nested_shell(body, c, scope, depth, outer, paren))
         else:
             text = t.literal()
             if text is None:
                 add("%s <<< non-literal text" % name)
             else:
-                add_all(add, _nested_shell(text, c, scope, depth))
+                add_all(add, _nested_shell(text, c, scope, depth, paren=paren))
 
 
 def add_all(add, reasons):
@@ -2331,10 +2611,10 @@ def _script(name, word, scope, add):
 
 def _shell(name, args, c, scope, add, depth):
     """A POSIX shell: -c TEXT is analysed, a script file is checked, otherwise stdin."""
-    k, command, stdin, login = 0, False, False, False
+    k, command, stdin, login, extglob = 0, False, False, False, False
     long_ok = name in ("bash", "sh")  # bash -rcfile; zsh and the rest read -rcfile as letters
     for j, w in enumerate(c.words):  # exec -a NAME or exec -l: the shell may start as a login
-        if w.literal() == "exec" and not w.quoted():
+        if w.literal() == "exec":  # quotes removed: "exec", \exec and e\xec are exec too
             for x in c.words[j + 1:]:
                 opt = x.literal() or ""
                 if opt[:1] != "-" or opt == "--":
@@ -2382,18 +2662,30 @@ def _shell(name, args, c, scope, add, depth):
                 _script("%s %s" % (name, key), target, scope, add)
             continue
         if a.startswith("--"):
+            if name == "zsh" and not _zsh_plain_option(a[2:]):  # zsh --extendedglob
+                add("zsh %s: sets an option the gate does not model" % a)
             k += 1
             continue
         if a[:1] in ("-", "+") and len(a) > 1:
             letters = a[1:]
-            if "O" in letters:  # -O NAME is shopt -s NAME; extglob only adds `(` the lexer refuses
-                opt = args[k + 1].literal() if letters.endswith("O") and k + 1 < len(args) else None
-                if opt != "extglob":
+            # each o and O letter takes the next unused word, in letter order (-Oo x y)
+            takes = [ch for ch in letters if ch in "oO"]
+            for n, ch in enumerate(takes):
+                w = args[k + 1 + n] if k + 1 + n < len(args) else None
+                opt = w.literal() if w is not None else None
+                if ch != "O":  # -o NAME is a set -o option; zsh's reach globbing (M6)
+                    if name == "zsh" and not _zsh_plain_option(opt):
+                        add("zsh %so %s: sets an option the gate does not model"
+                            % (a[:1], opt or "?"))
+                    continue
+                if opt != "extglob":  # -O NAME is shopt -s NAME
                     add("%s %sO %s: sets a shopt option the gate does not model"
                         % (name, a[:1], opt or "?"))
+                elif a[:1] == "-":
+                    extglob = True  # a `(` glued to a word is refused in its text (F1)
             command = command or "c" in letters
             stdin = stdin or "s" in letters
-            k += 1 + sum(1 for ch in letters if ch in "oO")  # -o NAME, -O NAME, -euo NAME
+            k += 1 + len(takes)  # -o NAME, -O NAME, -euo NAME, -OO A B
             continue
         break
     if login and name != "zsh" and (  # zsh has its own rule, on any unseen name
@@ -2402,16 +2694,24 @@ def _shell(name, args, c, scope, add, depth):
             any(_name_head(x)[0].startswith("HOME=") for x in c.words)):
         add("%s as a login or interactive shell after HOME may be assigned: its startup "
             "files move" % name)
+    paren = "zsh" if name == "zsh" else ("extglob" if extglob or name == "ksh" else None)
     if command:
         if k >= len(args) or args[k].literal() is None:
             add("%s -c with text the gate cannot read" % name)
         else:
-            add_all(add, _nested_shell(args[k].literal(), c, scope, depth))
+            add_all(add, _nested_shell(args[k].literal(), c, scope, depth, paren=paren))
         return
     if stdin or k >= len(args):
-        _shell_input(c, scope, add, depth, name)
+        _shell_input(c, scope, add, depth, name, paren)
     else:
         _script(name, args[k], scope, add)
+
+
+def _zsh_plain_option(opt):
+    """A zsh option name the gate models (zsh ignores case and underscores): the set -o
+    names _plain_set allows. extendedglob, braceccl and the rest change globbing."""
+    return opt is not None and opt.lower().replace("_", "") in (
+        "pipefail", "errexit", "nounset", "xtrace")
 
 
 def _find(args, lits, scope, add):
@@ -2545,6 +2845,18 @@ def gate(cmd, root, approved=None):
 # ---------------------------------------------------------------- verify
 
 TIMEOUT_NOTE = "timeout after %d s (%s)"
+_ACTIVE = set()  # process groups of the checks running now
+
+
+def _end_checks(signum, _frame):
+    # verify itself was told to stop (a caller's timeout): each check runs in its own
+    # session, so it would outlive verify unless its group is ended here
+    for pgid in list(_ACTIVE):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(128 + signum)
 
 
 def run_check(cmd, root, timeout=TIMEOUT, source="default"):
@@ -2559,6 +2871,7 @@ def run_check(cmd, root, timeout=TIMEOUT, source="default"):
                                 start_new_session=True)
     except OSError as exc:
         return False, "cannot run the check: %s" % exc
+    _ACTIVE.add(proc.pid)
     try:
         out, _ = proc.communicate(timeout=timeout)
         return proc.returncode == 0, out
@@ -2573,6 +2886,8 @@ def run_check(cmd, root, timeout=TIMEOUT, source="default"):
             proc.stdout.close()
             proc.wait()
         return False, TIMEOUT_NOTE % (timeout, source)
+    finally:
+        _ACTIVE.discard(proc.pid)
 
 
 def cmd_verify(args):
@@ -2590,6 +2905,8 @@ def cmd_verify(args):
         for p in problems:
             print("verify: %s: %s" % (args.file, p), file=sys.stderr)
         return 2
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, _end_checks)
     root = args.root or str(top_level())
     results = []
     wrong = []
