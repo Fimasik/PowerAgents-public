@@ -1212,6 +1212,211 @@ class TrustRule(SafetyCase):
             'export d=$(mktemp -d); env X=1 bash -c \'rm -rf "$d"\'',
             'export d=$(mktemp -d); env "X=1" bash -c \'rm -rf "$d"\'')
 
+class GateGaps(SafetyCase):
+    """PRD-062: the follow-ups of PRD-058 and of the review of b98e4ca."""
+
+    def test_arithmetic_assignment_is_refused(self):
+        """D1: let and assignment operators in arithmetic text, at any depth."""
+        self.assertBlocked(
+            'let IFS=7; rm -rf $(mktemp -d)',
+            ': $((IFS=7)); rm -rf $(mktemp -d)',
+            ': $[IFS=7]; rm -rf $(mktemp -d)',
+            ': ${a[IFS=7]}; rm -rf $(mktemp -d)',
+            ': ${s:IFS=7}; rm -rf $(mktemp -d)',
+            'let HOME=7; zsh -c true',
+            ': $((HOME=7)); zsh -c true',
+            'd=$(mktemp -d); : $((d=5)); rm -rf "$d"',
+            'd=$(mktemp -d); let d=5; rm -rf "$d"',
+            'd=$(mktemp -d); : $((d++)); rm -rf "$d"',
+            'd=$(mktemp -d); : $((d+=1)); rm -rf "$d"',
+            "bash -c ': $((IFS=7)); rm -rf $(mktemp -d)'",
+            'IFS=7; rm -rf $(mktemp -d)',
+            '(( IFS=7 )); rm -rf $(mktemp -d)',
+            'b[IFS=7]=1; rm -rf $(mktemp -d)',
+            ': $((TMPDIR=5)); rm -rf $TMPDIR/x',
+            'let TMPDIR=5; rm -rf $TMPDIR/x')
+
+    def test_multi_name_function_behind_wrapper_is_refused(self):
+        """D2: more than one word before () is refused behind wrappers too."""
+        self.assertBlocked(
+            'zsh -c \'timeout mktemp f() { echo /opt/data; }; rm -rf "$(mktemp -d)"\'',
+            'zsh -c \'env -u mktemp f() { echo /opt/data; }; rm -rf "$(mktemp -d)"\'',
+            'timeout mktemp f() { echo /opt/data; }; rm -rf "$(mktemp -d)"',
+            'env -u mktemp f() { echo /opt/data; }; rm -rf "$(mktemp -d)"',
+            'f mktemp() { echo /opt/data; }; rm -rf "$(mktemp -d)"',
+            'nohup mktemp f() { echo /opt/data; }; rm -rf "$(mktemp -d)"',
+            'zsh -c \'f mktemp() { echo /opt/data; }; rm -rf "$(mktemp -d)"\'')
+
+    def test_cdpath_and_prompt_assignments_are_refused(self):
+        """D3, D4: CDPATH and the prompt variables in any spelling."""
+        self.assertBlocked(
+            'CDPATH=/opt; cd data && rm -rf x',
+            'export CDPATH=/opt; cd data && rm -rf x',
+            'CDPATH=/opt cd data && rm -rf x',
+            "env CDPATH=/opt bash -c 'cd data && rm -rf x'",
+            "bash -c 'CDPATH=/opt; cd data && rm -rf x'",
+            'declare -x CDPATH=/opt; cd data && rm -rf x',
+            "PS4='$(rm -rf /opt/data)'; set -x",
+            "PS4='$(rm -rf /opt/data)' bash -xc true",
+            "export PS4='+ '; set -x; echo hi",
+            "env PS4='$(rm -rf /opt/data)' bash -xc true",
+            "PS1='$(rm -rf /opt/data)' bash -i <<'E'\ntrue\nE",
+            "PROMPT_COMMAND='rm -rf /opt/data' bash -i <<'E'\ntrue\nE",
+            'bash -c \'PS4="\\$(rm -rf /opt/data)"; set -x; true\'')
+
+    def test_arithmetic_reads_only_single_integer_names(self):
+        """D5: a name read in arithmetic holds plain digits, assigned once at the top."""
+        self.assertBlocked(
+            "x='a[$(rm -rf /opt/data)]'; echo $(( x ))",
+            "x='a[$(rm -rf /opt/data)]'; echo $(( $x ))",
+            "x='a[$(rm -rf /opt/data)]'; echo $[ x ]",
+            "x='a[$(rm -rf /opt/data)]'; s=hello; echo ${s:x}",
+            "x='a[$(rm -rf /opt/data)]'; [[ $x -eq 1 ]]",
+            "x='a[$(rm -rf /opt/data)]'; declare -i y; y=$x",
+            "x='a[$(rm -rf /opt/data)]'; a=(1 2); echo ${a[x]}",
+            'echo $(( n + 1 ))',
+            'n=$(wc -l < README.md); echo $((n+1))',
+            'bash -c \'x="a[\\$(rm -rf /opt/data)]"; echo $((x))\'',
+            "x='a[$(rm -rf /opt/data)]'; unset 'b[x]'",
+            "x='a[$(rm -rf /opt/data)]'; [[ -v b[x] ]]")
+
+    def test_rcfile_is_checked_as_a_script(self):
+        """D6: the file of --rcfile and --init-file is checked like a script."""
+        self.assertBlocked(
+            'bash --rcfile /opt/evil.sh -i -c true',
+            'bash --rcfile=/opt/evil.sh -ic true',
+            'bash --init-file /opt/evil.sh -c true',
+            'bash --init-file=/opt/evil.sh -i -c true',
+            'bash --rcfile "$F" -ic true',
+            "echo 'rm -rf /opt/data' > r.sh; bash --rcfile r.sh -ic true",
+            'bash --rcfile= -c true',
+            'bash --rcfile= -ic true',
+            "bash --rcfile '' -ic true",
+            'bash --rcfile=$F -ic true',
+            'bash --rcfile',
+            'export d=$(mktemp -d); bash --rcfile x.sh -c \'rm -rf "$d"\'',
+            'BASH_ENV=./x.sh bash -c true')
+
+    def test_home_before_login_or_interactive_shell_is_refused(self):
+        """D7: HOME or an unseen setter before a login or interactive shell."""
+        self.assertBlocked(
+            'HOME=/opt bash -l -c true',
+            'HOME=/opt bash -lc true',
+            'HOME=/opt bash --login -c true',
+            'export HOME=/opt; bash -i -c true',
+            'HOME=/opt sh -l -c true',
+            'HOME=/opt dash -i -c true',
+            'HOME=/opt ksh -i -c true',
+            'env HOME=/opt bash --interactive -c true',
+            "bash -c 'HOME=/opt; bash -l -c true'",
+            '. ./env.sh; bash -lc true',
+            'HOME=/opt zsh -c true',
+            'export HOME=/opt; zsh -c true',
+            '. ./env.sh; zsh -c true',
+            'export d=$(mktemp -d); bash -lc \'rm -rf "$d"\'')
+
+    def test_gate_gaps_allowed_rows_stay_allowed(self):
+        self.assertAllowed(
+            'echo $((1<<3))',
+            'echo $((2==2)) > $TMPDIR/pa-x',
+            'i=1; echo $((i<=2)) > $TMPDIR/pa-x',
+            'rm -rf $(mktemp -d)',
+            'f() { echo hi; }; f',
+            '{ f() { echo hi; }; }; f',
+            "zsh -c 'f() { echo hi; }; f'",
+            'cd tools && rm -rf x',
+            'cd "$(mktemp -d)" && rm -rf x',
+            'grep -q CDPATH README.md',
+            'set -x; echo hi',
+            "bash -xc 'echo hi'",
+            'grep -q PS4 README.md',
+            'i=3; echo $((i+1)) > $TMPDIR/pa-x',
+            'rm -rf ${TMPDIR:-/tmp}/pa-x',
+            '[[ $a > b ]]',
+            's=hello; echo ${s:1:2} > $TMPDIR/pa-x',
+            '[ "$x" -eq 1 ]',
+            "bash --rcfile x -c 'grep -q x README.md'",
+            "bash --init-file=x -c 'grep -q x README.md'",
+            'HOME=/opt bash -c true',
+            "bash -lc 'echo hi'",
+            "bash -lc 'echo a'; bash -ic 'echo b'",
+            "HOME=$TMPDIR/h python3 -c 'print(1)'")
+    def test_review_bypasses_are_refused(self):
+        """Review of 5322886: case patterns, [[ behind a keyword, bash -rcfile with one
+        dash, printf -vNAME, an expansion inside ${...} and ${!name}."""
+        self.assertBlocked(
+            'case x in $((IFS=7))) :;; esac; rm -rf $(mktemp -d)',
+            'case x in ${a[IFS=7]}) :;; esac; rm -rf $(mktemp -d)',
+            "x='a[$(rm -rf /opt/data)]'; case 1 in $((x))) :;; esac",
+            "x='a[$(rm -rf /opt/data)]'; if [[ 1 -eq 1 && x -eq 2 ]]; then :; fi",
+            "x='a[$(rm -rf /opt/data)]'; while [[ 1 -eq 1 || x -eq 2 ]]; do break; done",
+            "x='a[$(rm -rf /opt/data)]'; ! [[ 1 -eq 1 && x -eq 2 ]]",
+            "bash -rcfile x -c 'rm -rf /opt/data'",
+            'bash -rcfile /opt/evil.sh -ic true',
+            'HOME=/opt bash -login -c true',
+            'printf -vCDPATH /opt; cd data && rm -rf x',
+            ': ${s/a/${a[IFS=7]}}; rm -rf $(mktemp -d)',
+            "x='a[$(rm -rf /opt/data)]'; echo ${!x}",
+            "x='a[$(rm -rf /opt/data)]'; i=0; b=(x); echo ${!b[i]}")
+        self.assertAllowed(
+            'if [[ -f README.md && -d tools ]]; then echo y; fi',
+            'echo ${!a[@]} ${#a[@]} ${s#x} ${s%y}',
+            "bash -norc -c 'echo hi'",
+            'printf -v out %s x')
+    def test_second_review_bypasses_are_refused(self):
+        """Review of 23cfc25: -rcfile after a short option or for zsh, [[ behind time,
+        printf -v{A,B}, ${x@P}."""
+        self.assertBlocked(
+            "bash -x -rcfile 'rm -rf /opt/data' -c true",
+            "zsh -rcfile 'rm -rf /opt/data' -c true",
+            "zsh -restricted 'rm -rf /opt/data'",
+            "x='a[$(rm -rf /opt/data)]'; time [[ 1 -eq 1 && x -eq 2 ]]",
+            'printf -v{CDPATH,x} /opt; cd data && rm -rf x',
+            "x='$(rm -rf /opt/data)'; echo ${x@P}",
+            'a=(x); echo ${a[0]@P}')
+        self.assertAllowed(
+            'time [[ -f README.md ]]',
+            'echo ${!pre@} ${a[0]/x/y} ${a[@]:1}',
+            "grep -q '[[:space:]]' README.md")
+    def test_review_round1_bypasses_are_refused(self):
+        """Review round 1 of 72ca079: an empty path base, names bash sets itself as int
+        names, := after a subscript, startup names in nested text, exec -a/-l, -O NAME."""
+        self.assertBlocked(
+            'd=; echo x > "$d/etc/pa-x"',
+            'd=; rm -f "$d/etc/pa-x"',
+            'd=; cp README.md "$d/etc/pa-x"',
+            'd=""; echo x > "$d/etc/pa-x"',
+            "d= bash -c 'echo x > $d/etc/pa-x'",
+            'export d=; bash -c \'echo x > "$d/etc/pa-x"\'',
+            "_=3; : 'a[$(rm -rf /opt/data)]'; echo $((_))",
+            'OPTARG=1; echo $((OPTARG))',
+            'REPLY=1; echo $((REPLY))',
+            'BASH_REMATCH=1; echo $((BASH_REMATCH))',
+            ': ${CDPATH[0]:=/opt}; cd data && rm -rf x',
+            'echo ${GLOBIGNORE[0]:=*}',
+            "bash -c 'for CDPATH in /opt; do cd data && rm -rf x; done'",
+            "bash -c 'select PS4 in x; do break; done'",
+            "bash <<'E'\nfor CDPATH in /opt; do cd data && rm -rf x; done\nE",
+            'HOME=/opt exec -a -su bash -c true',
+            'HOME=/opt exec -l bash -c true',
+            "bash -O cdable_vars -c 'cd x'",
+            "bash +O cdable_vars -c 'true'",
+            'bash -euO cdable_vars -c true',
+            "zsh -c 'cdpath=/opt; cd data && rm -rf x'")
+
+    def test_review_round1_allowed_rows_stay_allowed(self):
+        """unset of a startup name, and a plain $name inside a ${...} pattern."""
+        self.assertAllowed(
+            'unset CDPATH',
+            'unset PS4',
+            'unset PROMPT_COMMAND',
+            "bash -c 'unset CDPATH; cd tools'",
+            'p=$PWD/x; echo ${p#$PWD/}',
+            'f=a.txt; ext=txt; echo ${f%.$ext}',
+            's=abc; a=b; echo ${s//$a/L}',
+            'exec bash -c true',
+            "bash -o pipefail -c 'true'")
+
 
 if __name__ == "__main__":
     unittest.main()

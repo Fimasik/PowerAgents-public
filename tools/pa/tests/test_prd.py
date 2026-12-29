@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -246,6 +247,35 @@ class CheckTimeout(TempDirTest):
 
     def verify(self, path):
         return run("verify", path, "--root", self.tmp, "--verbose")
+
+    def test_timeout_ends_every_process_of_the_check(self):
+        check = {"id": "AC1", "ac": "a", "timeout_s": 1,
+                 "cmd": "sleep 60 & echo $! > child.pid; wait"}
+        block = "```json\n%s\n```\n" % json.dumps({"checks": [check]})
+        path = write(self.tmp, "025_t.md", prd_text(25, checks=block))
+        result = self.verify(path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        pid = int((self.tmp / "child.pid").read_text().strip())
+        time.sleep(0.5)
+        with self.assertRaises(ProcessLookupError, msg="the check's child outlived it"):
+            os.kill(pid, 0)
+
+    def test_timeout_returns_when_a_child_left_the_group_holding_the_pipe(self):
+        escape = ("python3 -c 'import os, time; os.setsid(); time.sleep(30)' & "
+                  "sleep 60")
+        check = {"id": "AC1", "ac": "a", "timeout_s": 1, "cmd": escape}
+        block = "```json\n%s\n```\n" % json.dumps({"checks": [check]})
+        path = write(self.tmp, "025_t.md", prd_text(25, checks=block))
+        start = time.time()
+        result = self.verify(path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertLess(time.time() - start, 20, "verify waited for the escaped child")
+
+    def test_timeout_is_named_without_verbose(self):
+        result = run("verify", self.prd(3, timeout_s=1), "--root", self.tmp)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("AC1=FAIL", result.stdout)
+        self.assertIn("timeout after 1 s (check)", result.stdout)
 
     def test_default_300_without_config(self):
         self.assertEqual(prd.check_timeout({}, prd.config_timeout(self.tmp)[0]),

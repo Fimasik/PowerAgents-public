@@ -31,7 +31,9 @@ Stdlib only, Python >= 3.9.
 import argparse
 import fnmatch
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import datetime
@@ -69,12 +71,23 @@ def tail(text, n=TAIL):
 
 
 def run(cmd, root):
+    # its own process group: a timeout ends everything the command started
+    proc = subprocess.Popen(["bash", "-c", cmd], cwd=str(root), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, universal_newlines=True,
+                            errors="replace", start_new_session=True)
     try:
-        proc = subprocess.run(["bash", "-c", cmd], cwd=str(root), stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, universal_newlines=True,
-                              errors="replace", timeout=TIMEOUT)
-        return proc.returncode, proc.stdout
+        out, _ = proc.communicate(timeout=TIMEOUT)
+        return proc.returncode, out
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:  # bounded: a child that left the group may still hold the pipe open
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.stdout.close()
+            proc.wait()
         return 124, "timeout after %d s" % TIMEOUT
 
 

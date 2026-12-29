@@ -110,7 +110,15 @@ that moves refs), `chmod -R`, `dd`, `mkfs`, `rm` of a temp root itself (only ent
 `/tmp`, `$TMPDIR` or a `mktemp` dir), network (`curl`, `ssh`, `git clone|fetch|pull` from
 anything but a local path inside the repo or a temp dir, package installs and runners such as
 `npm ci`, `npx`, `pip install`, `brew install`), `kill`, `launchctl`, `crontab`, a shell under
-`xargs`, shells it does not model (`fish`, `csh`, `pwsh`), `prd.py approve-check`. A script
+`xargs`, shells it does not model (`fish`, `csh`, `pwsh`), `prd.py approve-check`, `let`,
+`declare -i`, an assignment inside arithmetic (`$(( ))`, `$[ ]`, a `${s:offset}` or
+`${a[sub]}`), arithmetic that reads a name not assigned once at the top to plain digits (so
+`[[ $? -eq 0 ]]` and `[[ "$n" -ge 2 ]]` are refused: write `[ "$n" -ge 2 ]`), `${!name}`,
+`bash -O NAME` (except `extglob`), `exec -a`/`exec -l` before a shell, a
+function definition with several names (also behind a wrapper), assigning `CDPATH`, `PS4`
+(or `PS0`-`PS2`, `PROMPT_COMMAND`), `BASH_ENV` or `ZDOTDIR`, a `--rcfile`/`--init-file`
+file that is not a trusted script, and a login or interactive shell (`-l`, `-i`) after
+`HOME` may be assigned (also by `source` or `read`). A script
 run by a shell or by its path must be inside the repo, tracked by git and not written by the
 same check; a script that does not exist yet and that the check does not write is not
 dangerous (the run just fails, so a red check stays a plain FAIL), but once the file exists
@@ -127,7 +135,7 @@ warns early. The owner approves one exact command in a terminal: `prd.py approve
 editing the command voids it). The terminal rule stops accidental approval and an agent's
 plain CLI call, not a determined process. Prefer a check that needs no approval: a
 `d=$(mktemp -d)` dir for scratch, a local clone (`git clone -q . $d/r`) instead of the
-network. It stops accidents; it is not a sandbox against a hostile author. Stated limits (not inspected; they pass unless another rule blocks them): interpreter code (`python3 -c`, a python heredoc, `node -e`, `perl -e`); `docker`; `tar -C` and `unzip -d` targets; `make` and `npm run` targets; the contents of a trusted tracked in-repo script; a script that some program other than the listed writers creates during the check (`tar`, `git apply`, python); simple brace lists `{a,b}` (each alternative is checked, nothing more); installers and wrappers beyond the listed ones; shell text crafted to differ from the gate's parse (functions called later, CDPATH, an option-looking word a program reads as a path).
+network. It stops accidents; it is not a sandbox against a hostile author. Stated limits (not inspected; they pass unless another rule blocks them): interpreter code (`python3 -c`, a python heredoc, `node -e`, `perl -e`); `docker`; `tar -C` and `unzip -d` targets; `make` and `npm run` targets; the contents of a trusted tracked in-repo script; a script that some program other than the listed writers creates during the check (`tar`, `git apply`, python); simple brace lists `{a,b}` (each alternative is checked, nothing more); installers and wrappers beyond the listed ones; shell text crafted to differ from the gate's parse (functions called later, an option-looking word a program reads as a path).
 
 ## Class and risk
 

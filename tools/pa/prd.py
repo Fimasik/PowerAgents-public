@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -436,6 +437,9 @@ SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "ash")
 OTHER_SHELLS = ("fish", "csh", "tcsh", "pwsh", "powershell", "hush", "msh", "mksh", "yash",
                 "posh", "rc", "es", "xonsh", "nu", "elvish")  # not modelled: always blocked
 SHELL_ARG_OPTS = ("--rcfile", "--init-file")  # long shell options that take a value
+BASH_LONG = ("rcfile", "init-file", "login", "interactive", "norc", "noprofile", "posix",
+             "noediting", "restricted", "verbose", "version", "help", "debugger",
+             "dump-strings", "dump-po-strings", "protected", "wordexp", "pretty-print")
 PIPE_SHELLS = SHELLS + ("python", "python3", "perl", "ruby", "node")
 KEYWORDS = ("!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "{", "}",
             "esac")
@@ -463,6 +467,7 @@ GIT_PROGRAM_ENV = ("GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EDITO
                    "GIT_EXEC_PATH", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
                    "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE")
 SHELL_STARTUP_ENV = ("BASH_ENV", "ZDOTDIR")  # a file a starting shell runs first
+PROMPT_ENV = ("PS0", "PS1", "PS2", "PS4", "PROMPT_COMMAND")  # bash -i and set -x expand them
 # ENV is read only by an interactive shell: checked where a shell starts with -i
 
 
@@ -472,6 +477,10 @@ def _program_env(name):
         return "makes git run a program"
     if name in SHELL_STARTUP_ENV:
         return "makes a shell run a file first"
+    if name in ("CDPATH", "cdpath"):  # zsh ties cdpath to CDPATH
+        return "changes where cd goes"
+    if name in PROMPT_ENV:
+        return "a prompt the shell expands can run commands"
     return None
 
 
@@ -633,44 +642,73 @@ def _substitution(text, i):
     return part, end
 
 
+def _subscript_end(text):
+    """Index of the `]` that closes the `[` at text[0]."""
+    depth = 0
+    for k, ch in enumerate(text):
+        depth += {"[": 1, "]": -1}.get(ch, 0)
+        if depth == 0:
+            return k
+    raise Unparseable("unbalanced [ in ${...}")
+
+
 def _dollar(text, i, quoted=False):
-    """(part or None for a literal '$', end) for a `$` at text[i] (not `$(`). Inside double
-    quotes or a heredoc body a `$` before a quote is a literal `$`."""
+    """(parts, end) for a `$` at text[i] (not `$(`); no parts for a literal '$'. Inside double
+    quotes or a heredoc body a `$` before a quote is a literal `$`. A ${name[sub]} subscript
+    and a ${name:offset:length} offset are arithmetic: ('arith', text) parts follow the var."""
     nxt = text[i + 1] if i + 1 < len(text) else ""
     if nxt in ("'", '"'):
         if quoted:
-            return None, i + 1
+            return [], i + 1
         raise Unparseable("$'...' or $\"...\" quoting")
+    if nxt == "[":
+        raise Unparseable("$[ ] arithmetic")
     if nxt == "{":
         end = _closing(text, i + 2, "{", "}")
         inner = text[i + 2:end - 1]
         m = VARFORM.match(inner)
         if not m:
-            if re.match(r"^[#!]?[A-Za-z_][A-Za-z0-9_]*", inner) and "$(" not in inner \
-                    and "`" not in inner:
-                return ("var", re.sub(r"^[#!]", "", re.match(r"^[#!]?\w+", inner).group(0)),
-                        False, None), end
+            head = re.match(r"^[#!]?([A-Za-z_][A-Za-z0-9_]*)", inner)
+            if head and "$(" not in inner and "`" not in inner:
+                parts, rest = [("var", head.group(1), False, None)], inner[head.end():]
+                if rest.startswith("["):
+                    close = _subscript_end(rest)
+                    if rest[1:close] not in ("@", "*"):
+                        parts.append(("arith", rest[1:close]))
+                    rest = rest[close + 1:]
+                if rest.startswith(":") and rest[1:2] not in ("-", "=", "+", "?"):
+                    parts.append(("arith", rest[1:]))
+                elif rest[:1] == "=" or rest[:2] == ":=":
+                    raise Unparseable("assigning parameter expansion")  # ${a[0]:=v}
+                elif re.search(r"\$[{(\[]", rest):  # ${s/a/${b[i=1]}}; a plain $name passes
+                    raise Unparseable("expansion inside ${...}")
+                elif rest and rest[0] not in "#%/^,:" and not (
+                        inner[:1] == "!" and rest in ("*", "@")):
+                    raise Unparseable("parameter expansion ${%s}" % inner[:20])  # ${x@P}
+                if inner[:1] == "!" and not re.fullmatch(r"!\w+([*@]|\[[@*]\])", inner):
+                    raise Unparseable("indirect expansion ${!...}")  # reads a name as code
+                return parts, end
             if re.match(r"^[0-9@*#?$!-]$", inner):
-                return ("var", inner, False, None), end
+                return [("var", inner, False, None)], end
             raise Unparseable("parameter expansion ${%s}" % inner[:20])
         op, default = m.group(2), m.group(3)
         if op is None:
-            return ("var", m.group(1), True, None), end
+            return [("var", m.group(1), True, None)], end
         if "=" in op:
             raise Unparseable("assigning parameter expansion")
         if re.search(r"[$`'\"\\]", default or ""):
             raise Unparseable("expansion inside ${...}")
-        return ("var", m.group(1), False, default if "-" in op else None), end
+        return [("var", m.group(1), False, default if "-" in op else None)], end
     m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i + 1:])
     if m:
-        return ("var", m.group(0), True, None), i + 1 + m.end()
+        return [("var", m.group(0), True, None)], i + 1 + m.end()
     if nxt and nxt in "0123456789@*#?$!-":
-        return ("var", nxt, False, None), i + 2
-    return None, i + 1
+        return [("var", nxt, False, None)], i + 2
+    return [], i + 1
 
 
-def _body_subs(body):
-    """Command substitutions bash expands in an unquoted heredoc body."""
+def _body_parts(body):
+    """The expansions bash performs in an unquoted heredoc body, as Word parts."""
     out, i = [], 0
     while i < len(body):
         c = body[i]
@@ -679,14 +717,19 @@ def _body_subs(body):
             continue
         if c == "`" or body.startswith("$(", i):
             part, i = _substitution(body, i)
-            if part[0] == "sub":
-                out.append(part[1])
+            out.append(part)
             continue
         if c == "$":
-            _, i = _dollar(body, i, quoted=True)
+            parts, i = _dollar(body, i, quoted=True)
+            out += parts
             continue
         i += 1
     return out
+
+
+def _body_subs(body):
+    """Command substitutions bash expands in an unquoted heredoc body."""
+    return [p[1] for p in _body_parts(body) if p[0] == "sub"]
 
 
 def _lex(text):
@@ -775,9 +818,9 @@ def _lex(text):
                     part, i = _substitution(text, i)
                     w.parts.append(part)
                 elif d == "$":
-                    part, i = _dollar(text, i, quoted=True)
-                    if part:
-                        w.parts.append(part)
+                    parts, i = _dollar(text, i, quoted=True)
+                    if parts:
+                        w.parts += parts
                     else:
                         w.add("$", True)
                 else:
@@ -789,9 +832,9 @@ def _lex(text):
             part, i = _substitution(text, i)
             cur().parts.append(part)
         elif c == "$":
-            part, i = _dollar(text, i)
-            if part:
-                cur().parts.append(part)
+            parts, i = _dollar(text, i)
+            if parts:
+                cur().parts += parts
             else:
                 cur().add("$", False)
         elif c in "<>" and text.startswith("(", i + 1):
@@ -849,6 +892,7 @@ class Cmd(object):
         self.ors = False     # an || came before it in its list
         self.bg = False      # its list runs in the background
         self.funcdef = False  # NAME ( ): a function definition
+        self.dbl = False  # its [[ ... ]] was read as one test
 
     def top(self):
         """True when an assignment here runs in the checking shell itself, and does so
@@ -874,8 +918,8 @@ def _parse(tokens):
                 pattern, cases, blocks = False, cases - 1, max(0, blocks - 1)
             elif kind == "op" and tok == ")":
                 pattern = False
-            elif kind == "word" and tok.subs():
-                raise Unparseable("substitution in a case pattern")
+            elif kind == "word" and (tok.subs() or any(p[0] == "arith" for p in tok.parts)):
+                raise Unparseable("substitution or arithmetic in a case pattern")
             elif kind == "op" and tok not in ("(", "|", "\n"):
                 raise Unparseable("case pattern")
             i += 1
@@ -884,7 +928,8 @@ def _parse(tokens):
             cmd = Cmd(pipe, piped)
             cmd.cond, cmd.nested = cond, bool(parens or blocks)
             cmd.lst, cmd.ors = lst, ors
-        if kind == "word" and not cmd.words and tok.literal() == "[[":
+        if kind == "word" and tok.literal() == "[[" and all(
+                w.literal() in KEYWORDS + ("time",) and not w.quoted() for w in cmd.words):
             cmd.words.append(tok)
             i += 1
             while i < len(tokens) and not (tokens[i][0] == "word"
@@ -902,6 +947,7 @@ def _parse(tokens):
                 i += 1
             if i >= len(tokens):
                 raise Unparseable("unterminated [[")
+            cmd.dbl = True
             i += 1
             continue
         if kind == "op" and tok in REDIRECTS:
@@ -965,6 +1011,9 @@ def _parse(tokens):
         cmds.append(cmd)
     if pattern or cases:
         raise Unparseable("unterminated case")
+    for c in cmds:
+        if not c.dbl and any(w.literal() in ("[[", "]]") and not w.quoted() for w in c.words):
+            raise Unparseable("[[ ]] the gate does not read as one test")
     background = {c.lst for c in cmds if c.after == "&"}
     for c in cmds:
         c.bg = c.lst in background
@@ -1033,6 +1082,7 @@ class Scope(object):
         # "unseen": a command may set a variable out of the gate's sight (no name trusted)
         self.ran, self.written = [], set()
         self.assigned = set()  # names the text of a nested shell (or its parents) assigns
+        self.ints = set()  # names assigned once, unconditionally at the top, plain digits
         tracked, common = _repo_info(real)
         self.tracked = {_canon(t) for t in tracked}
         allow = os.environ.get("PA_APPROVED_CHECKS")
@@ -1053,14 +1103,24 @@ class Scope(object):
                                                if k not in assigned}
         inner.safe = dict(inner.exported)
         for key, value in prefix:
-            paths = None if value is None else self.resolve(value)
-            if key not in assigned and paths is not None and \
-                    all(self.where(p) in ("root", "temp") for p in paths):
+            paths = None if value is None else self.base_paths(value)
+            if key not in assigned and paths is not None:
                 inner.safe[key] = paths
             else:
                 inner.safe.pop(key, None)
         inner.safe_lst = {}
+        inner.ints = set()  # the child reads them from its environment, not from us
         return inner
+
+    def base_paths(self, value):
+        """The paths a value may hold when every one is inside the repo or a temp dir, else
+        None. An empty value is never a base: "$d/etc" is /etc when d is empty."""
+        if value.literal() == "":
+            return None
+        paths = self.resolve(value)
+        if not paths or not all(self.where(p) in ("root", "temp") for p in paths):
+            return None
+        return paths
 
     def tmpdir_changed(self):
         return bool(self.counts.get("TMPDIR") or self.flags.get("tmpdir"))
@@ -1091,6 +1151,8 @@ class Scope(object):
                     self.safe_lst.get(name) is None or (
                     self.safe_lst[name] == self.lst and not self.ors)):
                 bases = self.safe[name]
+                if not bases:
+                    return None  # an empty value: never a base
             elif self.flags.get("unseen") or name in self.assigned or \
                     name in self.flags.get("names", ()):
                 return None  # a name set out of sight, or by a nested shell's own text
@@ -1512,8 +1574,9 @@ def _plain_set(lits):
     return not want
 
 
-def _prepass(cmds, counts):
-    """How often each name is assigned anywhere: a name is trusted only with one assignment."""
+def _prepass(cmds, counts, unsets=None):
+    """How often each name is assigned anywhere: a name is trusted only with one assignment.
+    `unsets` counts the plain `unset NAME` among them (an unset assigns no value)."""
     def bump(name):
         counts[name] = counts.get(name, 0) + 1
     def assigned(w):
@@ -1529,7 +1592,7 @@ def _prepass(cmds, counts):
             elif target.body is not None and not target.quoted:
                 inner += _body_subs(target.body)
         for text in inner:
-            _prepass(_parse(_lex(text)), counts)
+            _prepass(_parse(_lex(text)), counts, unsets)
         lits = [w.literal() for w in c.words]
         done = set()  # the words this first reading counted
         for k, w in enumerate(c.words):
@@ -1547,6 +1610,8 @@ def _prepass(cmds, counts):
                 if x and NAME.match(x):
                     bump(x)
                     done.add(id(w))
+                    if first == "unset" and unsets is not None:
+                        unsets[x] = unsets.get(x, 0) + 1
         _prepass_behind(c.words, done, bump)
         if first == "eval":
             try:
@@ -1694,7 +1759,16 @@ def _name_words(name, args):
     getopts' NAME, mapfile's array, every operand of the declare family."""
     lits = _lits(args)
     if name == "printf":
-        return [args[k + 1] for k, x in enumerate(lits[:-1]) if x == "-v"]
+        out = [args[k + 1] for k, x in enumerate(lits[:-1]) if x == "-v"]
+        for arg, x in zip(args, lits):  # bash 5 also reads -vNAME
+            for alt in _braces(x) if arg.brace else [x]:
+                if arg.brace and alt == "-v":
+                    raise Unparseable("printf -v in a brace list")
+                if alt.startswith("-v") and len(alt) > 2:
+                    w = Word()
+                    w.add(alt[2:], False)
+                    out.append(w)
+        return out
     if name == "getopts":
         ops = _operands(args)
         return ops[1:2]
@@ -1743,9 +1817,95 @@ def _distrust_text(text, scope):
             raise Unparseable("unreadable")
         _prepass(_parse(_lex(text)), counts)
     except Unparseable:
-        scope.flags["unseen"] = True
+        scope.flags["unseen"] = scope.flags["setter"] = True
         return
     scope.flags.setdefault("names", set()).update(counts)
+
+
+ARITH_SETS = re.compile(r"\+\+|--|<<=|>>=|[-+*/%&^|]=|(?<![=!<>])=(?!=)")
+ARITH_NUMBER = re.compile(r"[0-9][0-9A-Za-z_#]*")  # 10, 0x1f, 16#ff
+ARITH_NAME = re.compile(r"\$\{(#?)([A-Za-z_][A-Za-z0-9_]*)\}|\$?()([A-Za-z_][A-Za-z0-9_]*)")
+# names bash sets itself (after a command, a read, a getopts, a cd ...): never an int name
+BASH_OWN = ("_", "REPLY", "OPTARG", "OPTIND", "OLDPWD", "PWD", "FUNCNAME", "PIPESTATUS",
+            "MAPFILE", "COPROC", "DIRSTACK", "GROUPS", "LINENO", "RANDOM", "SRANDOM", "SECONDS",
+            "HISTCMD", "PPID", "SHLVL", "UID", "EUID", "HOSTNAME", "HOSTTYPE", "OSTYPE",
+            "MACHTYPE", "EPOCHSECONDS", "EPOCHREALTIME", "COLUMNS", "LINES")
+ARITH_TESTS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")  # [[ ]] reads their operands so
+
+
+def _arith_problem(text, scope):
+    """Why arithmetic text is refused, else None: it assigns, or it reads a name that may
+    hold more than digits (its value is evaluated as arithmetic in turn, `a[$(cmd)]`
+    included). Trusted: names in scope.ints, still assigned once and with no setter unseen."""
+    if text is None:
+        return "arithmetic the gate cannot read"
+    if ARITH_SETS.search(text):
+        return "arithmetic that assigns a variable"
+    i = 0
+    while i < len(text):
+        m = ARITH_NUMBER.match(text, i) or ARITH_NAME.match(text, i)
+        if m is None:
+            if text[i] not in " \t\n()+-*/%<>=!&|^~?:,[]":
+                return "arithmetic the gate cannot read"
+            i += 1
+            continue
+        i = m.end()
+        if m.re is ARITH_NUMBER or m.group(1):  # a number, or ${#name}: a length
+            continue
+        name = m.group(2) or m.group(4)
+        if name not in scope.ints or scope.counts.get(name) != 1 or \
+                scope.flags.get("unseen") or name in scope.flags.get("names", ()) or \
+                name in scope.assigned:
+            return ("arithmetic reads %s: only a name assigned once, unconditionally at the "
+                    "top, to plain digits is trusted" % name)
+    return None
+
+
+def _arith_word(w):
+    """A word read as arithmetic, as text (a plain $name kept), or None."""
+    out = []
+    for p in w.parts:
+        if p[0] == "lit":
+            out.append(p[1])
+        elif p[0] == "var" and p[2]:
+            out.append("${%s}" % p[1])
+        elif p[0] == "arith":
+            out.append("0")  # its own text is checked on its own
+        else:
+            return None
+    return "".join(out)
+
+
+def _subscript_text(w):
+    """The subscript of a NAME[...] word as arithmetic text ('' when there is none)."""
+    text = _arith_word(w)
+    if text is None:
+        return None
+    m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*\[(.*)\]$", text, re.S)
+    return m.group(1) if m and m.group(1) not in ("@", "*") else ""
+
+
+def _arith_texts(c, name, args):
+    """Every arithmetic text of a command (D1): $(( )) and ${...} parts of its words, its
+    redirect targets and unquoted heredoc bodies; the operands of [[ -eq ]] and the rest;
+    the subscript of an unset or [[ -v ]] operand. None stands for text the gate cannot read."""
+    texts = [p[1] for w in c.words + [t for _, t in c.redirs if isinstance(t, Word)]
+             for p in w.parts if p[0] == "arith"]
+    for op, t in c.redirs:
+        if isinstance(t, Doc) and t.body is not None and not t.quoted:
+            texts += [p[1] for p in _body_parts(t.body) if p[0] == "arith"]
+    start = next((k for k, w in enumerate(c.words)
+                  if w.literal() == "[[" and not w.quoted()), None)
+    if start is not None:
+        words = c.words[start + 1:]
+        for k, w in enumerate(words):
+            if w.literal() in ARITH_TESTS:
+                texts += [_arith_word(x) for x in words[max(0, k - 1):k] + words[k + 1:k + 2]]
+            elif w.literal() == "-v" and k + 1 < len(words):
+                texts.append(_subscript_text(words[k + 1]))
+    if name == "unset":
+        texts += [_subscript_text(x) for x in _operands(args)]
+    return texts
 
 
 # a function with one of these names changes what the gate reads the command as
@@ -1763,12 +1923,14 @@ def _analyse(cmd, scope, depth):
     add = reasons.append
     if any(_sets_tmpdir(c.words) for c in cmds):
         scope.flags["tmpdir"] = True  # shared by every child scope: holds for the whole check
-    if depth == 0:
-        _prepass(cmds, scope.counts)
-        for key in sorted(scope.counts):
-            if _program_env(key):
-                add("%s assigned: %s" % (key, _program_env(key)))
-        if scope.counts.get("GLOBIGNORE"):
+    counts, unsets = (scope.counts if depth == 0 else {}), {}
+    _prepass(cmds, counts, unsets)  # below depth 0: the names this text assigns (-c, heredoc)
+    for key in sorted(counts):
+        if counts[key] <= unsets.get(key, 0):
+            continue  # only unset
+        if _program_env(key):
+            add("%s assigned: %s" % (key, _program_env(key)))
+        elif key == "GLOBIGNORE":
             add("GLOBIGNORE assigned: changes globbing the gate does not model")
     for n, c in enumerate(cmds):
         if depth == 0:
@@ -1785,12 +1947,23 @@ def _analyse(cmd, scope, depth):
                 for inner in _body_subs(target.body):
                     reasons.extend(_analyse(inner, scope, depth + 1))
         name, word, args, xargs = _command(c.words, scope, add)
+        if name == "let":
+            add("let: arithmetic that assigns a variable")
+        for text in _arith_texts(c, name, args):
+            problem = _arith_problem(text, scope)
+            if problem:
+                add(problem)
         if name in UNSEEN_SETTERS or (name == "printf" and args and (
                 any(x.startswith("-v") for x in _lits(args)) or args[0].literal() is None
                 or args[0].brace or args[0].glob()) and (
                 args[0].literal() is not None or _name_head(args[0])[0][:1] in ("", "-"))):
             scope.flags["unseen"] = True  # shared by every child scope: the whole check
-        if c.funcdef and args:
+            scope.flags["setter"] = True  # unlike a shell's own -l or -i: see _shell (D7)
+        head = 0
+        while c.funcdef and head < len(c.words) and not c.words[head].quoted() and \
+                c.words[head].literal() in KEYWORDS:
+            head += 1
+        if c.funcdef and len(c.words) - head > 1:  # wrappers and their options counted too
             add("a function definition with several names (zsh)")
         if c.funcdef and word is not None and (
                 name in FUNC_SHADOWED + UNSEEN_SETTERS + NAME_SETTERS + KEYWORDS or
@@ -1801,10 +1974,13 @@ def _analyse(cmd, scope, depth):
         if c.top() and depth == 0 and c.words and all(w.assignment() for w in c.words):
             for w in c.words:  # a plain top-level assignment: maybe a variable we can trust
                 key, value = w.assignment()
+                if scope.counts.get(key, 0) == 1 and not c.cond and \
+                        key not in BASH_OWN and not key.startswith("BASH_") and \
+                        re.fullmatch(r"[0-9]+", value.literal() or ""):
+                    scope.ints.add(key)  # arithmetic may read it (D5)
                 if scope.counts.get(key, 0) == 1:
-                    paths = scope.resolve(value)
-                    if paths is not None and all(scope.where(p) in ("root", "temp")
-                                                 for p in paths):
+                    paths = scope.base_paths(value)
+                    if paths is not None:
                         scope.safe[key] = paths
                         scope.safe_lst[key] = c.lst if c.cond else None
         if name in ("export", "declare", "typeset", "readonly", "local", "read", "mapfile",
@@ -1828,6 +2004,9 @@ def _analyse(cmd, scope, depth):
             if name in ("declare", "typeset", "local") and any(
                     x.startswith("-") and "n" in x for x in _lits(args)):
                 add("%s -n: a name reference the gate does not model" % name)
+            if name in ("declare", "typeset", "local") and any(
+                    x[:1] in ("-", "+") and "i" in x[1:] for x in _lits(args)):
+                add("%s -i: every later assignment to the name is arithmetic" % name)
         if name == "shopt" and any(x.startswith("-") and "s" in x for x in _lits(args)):
             add("shopt -s: changes globbing the gate does not model")
         if name == "setopt" or (name == "set" and not _plain_set(_lits(args))):
@@ -1836,9 +2015,8 @@ def _analyse(cmd, scope, depth):
             for w in args:
                 a = w.assignment()
                 if a and scope.counts.get(a[0], 0) == 1:
-                    paths = scope.resolve(a[1])
-                    if paths is not None and all(scope.where(p) in ("root", "temp")
-                                                 for p in paths):
+                    paths = scope.base_paths(a[1])
+                    if paths is not None:
                         scope.safe[a[0]] = paths
                         scope.safe_lst[a[0]] = c.lst if c.cond else None
                         if not c.cond and not any(x.startswith("-") for x in _lits(args)):
@@ -2153,7 +2331,16 @@ def _script(name, word, scope, add):
 
 def _shell(name, args, c, scope, add, depth):
     """A POSIX shell: -c TEXT is analysed, a script file is checked, otherwise stdin."""
-    k, command, stdin = 0, False, False
+    k, command, stdin, login = 0, False, False, False
+    long_ok = name in ("bash", "sh")  # bash -rcfile; zsh and the rest read -rcfile as letters
+    for j, w in enumerate(c.words):  # exec -a NAME or exec -l: the shell may start as a login
+        if w.literal() == "exec" and not w.quoted():
+            for x in c.words[j + 1:]:
+                opt = x.literal() or ""
+                if opt[:1] != "-" or opt == "--":
+                    break
+                login = login or bool(set(opt[1:]) & set("al"))
+            break
     while k < len(args):
         a = args[k].literal()
         if a is None:
@@ -2164,31 +2351,57 @@ def _shell(name, args, c, scope, add, depth):
         if a == "-":
             k, stdin = k + 1, True
             break
-        if a in SHELL_ARG_OPTS or a.split("=")[0] in SHELL_ARG_OPTS + ("--login",
-                                                                    "--interactive") or \
+        if long_ok and a[:1] == "-" and a[1:2] != "-" and a[1:].partition("=")[0] in BASH_LONG:
+            a = "-" + a  # bash -rcfile F is bash --rcfile F
+        elif a[:1] in ("-", "+") and a[1:2] != "-":
+            long_ok = False  # after a short option bash reads -rcfile as letters
+        key, eq, value = a.partition("=")
+        if key in SHELL_ARG_OPTS + ("--login", "--interactive") or \
                 (a[:1] in ("-", "+") and a[1:2] != "-" and set(a[1:]) & set("il")):
             scope.flags["unseen"] = True  # startup files the gate cannot see may set names
-            if (a.split("=")[0] == "--interactive" or (a[:1] in ("-", "+") and a[1:2] != "-"
-                                                       and "i" in a[1:])) and (
+            login = login or key in ("--login", "--interactive") or (
+                a[:1] in ("-", "+") and a[1:2] != "-")
+            if (key == "--interactive" or (a[:1] in ("-", "+") and a[1:2] != "-"
+                                           and "i" in a[1:])) and (
                     scope.counts.get("ENV") or "ENV" in scope.assigned or
                     "ENV" in scope.flags.get("names", ()) or
                     any(re.match(r"^ENV=", x.literal() or "") for x in c.words)):
                 add("%s -i after ENV is assigned: runs that file first" % name)
-        if a in SHELL_ARG_OPTS:
-            k += 2
+        if key in SHELL_ARG_OPTS:  # the shell runs the file first: checked like a script
+            if eq:
+                target = Word()
+                if value:
+                    target.add(value, False)
+                k += 1
+            else:
+                target = args[k + 1] if k + 1 < len(args) else None
+                k += 2
+            if target is None or not target.literal():
+                add("%s %s without a plain file" % (name, key))
+            else:
+                _script("%s %s" % (name, key), target, scope, add)
             continue
         if a.startswith("--"):
-            if "=" not in a and a[2:] in ("rcfile", "init-file"):
-                k += 1
             k += 1
             continue
         if a[:1] in ("-", "+") and len(a) > 1:
             letters = a[1:]
+            if "O" in letters:  # -O NAME is shopt -s NAME; extglob only adds `(` the lexer refuses
+                opt = args[k + 1].literal() if letters.endswith("O") and k + 1 < len(args) else None
+                if opt != "extglob":
+                    add("%s %sO %s: sets a shopt option the gate does not model"
+                        % (name, a[:1], opt or "?"))
             command = command or "c" in letters
             stdin = stdin or "s" in letters
             k += 1 + sum(1 for ch in letters if ch in "oO")  # -o NAME, -O NAME, -euo NAME
             continue
         break
+    if login and name != "zsh" and (  # zsh has its own rule, on any unseen name
+            scope.counts.get("HOME") or "HOME" in scope.assigned or
+            "HOME" in scope.flags.get("names", ()) or scope.flags.get("setter") or
+            any(_name_head(x)[0].startswith("HOME=") for x in c.words)):
+        add("%s as a login or interactive shell after HOME may be assigned: its startup "
+            "files move" % name)
     if command:
         if k >= len(args) or args[k].literal() is None:
             add("%s -c with text the gate cannot read" % name)
@@ -2229,7 +2442,7 @@ def check_problems(cmd, root="."):
     try:
         scope = Scope(root)
         reasons = _analyse(cmd, scope, 0)
-        flags = {k: True for k in ("tmpdir", "unseen") if scope.flags.get(k)}
+        flags = {k: True for k in ("tmpdir", "unseen", "setter") if scope.flags.get(k)}
         if scope.flags.get("names"):
             flags["names"] = set(scope.flags["names"])
         if flags:  # found anywhere: read every use again, the earlier too
@@ -2331,17 +2544,35 @@ def gate(cmd, root, approved=None):
 
 # ---------------------------------------------------------------- verify
 
+TIMEOUT_NOTE = "timeout after %d s (%s)"
+
+
 def run_check(cmd, root, timeout=TIMEOUT, source="default"):
     try:
         env = dict(os.environ)
         if not env.get("TMPDIR"):
             env["TMPDIR"] = tempfile.gettempdir()  # the gate trusts $TMPDIR as a temp dir
-        proc = subprocess.run(["bash", "-c", cmd], cwd=root, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, universal_newlines=True,
-                              timeout=timeout, env=env)
-        return proc.returncode == 0, proc.stdout
+        # its own process group, so a timeout ends everything the check started, not only
+        # the shell: orphans (a test runner's workers) would load the machine for the next run
+        proc = subprocess.Popen(["bash", "-c", cmd], cwd=root, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, universal_newlines=True, env=env,
+                                start_new_session=True)
+    except OSError as exc:
+        return False, "cannot run the check: %s" % exc
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode == 0, out
     except subprocess.TimeoutExpired:
-        return False, "timeout after %d s (%s)" % (timeout, source)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:  # bounded: a child that left the group may still hold the pipe open
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.stdout.close()
+            proc.wait()
+        return False, TIMEOUT_NOTE % (timeout, source)
 
 
 def cmd_verify(args):
@@ -2406,6 +2637,8 @@ def cmd_verify(args):
         entry = {"id": cid, "kind": kind, "result": result}
         if args.verbose:
             entry["output"] = output
+        elif not ok and output.startswith(TIMEOUT_NOTE.split(" %")[0]):
+            entry["reason"] = output  # a timeout is not the check's verdict: always say so
         results.append(entry)
         expected = (not ok) if (args.red and kind == "new") else ok
         if not expected:

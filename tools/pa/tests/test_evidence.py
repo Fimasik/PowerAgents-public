@@ -407,5 +407,30 @@ class PackTest(unittest.TestCase):
         self.assertRegex(text, r"(?m)^- Files not inlined: 1\b")
 
 
+class RunTimeoutTest(unittest.TestCase):
+    """A command that times out leaves no process behind."""
+
+    def test_timeout_ends_every_process_of_the_command(self):
+        import importlib.util
+        import time
+        spec = importlib.util.spec_from_file_location("evidence_t", str(SCRIPT))
+        mod = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(SCRIPT.parent))
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mod, "TIMEOUT", 1):
+            rc, out = mod.run("sleep 60 & echo $! > child.pid; wait", d)
+            pid = int(Path(d, "child.pid").read_text().strip())
+        self.assertEqual(rc, 124, out)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(mod, "TIMEOUT", 1):
+            start = time.time()
+            rc2, _ = mod.run("python3 -c 'import os, time; os.setsid(); time.sleep(30)' & "
+                             "sleep 60", d)
+        self.assertEqual(rc2, 124)
+        self.assertLess(time.time() - start, 20, "run waited for the escaped child")
+        time.sleep(0.5)
+        with self.assertRaises(ProcessLookupError, msg="the command's child outlived it"):
+            os.kill(pid, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
